@@ -88,9 +88,72 @@ class BrainShelf:
                 "error": type(exc).__name__,
             }
 
+    @staticmethod
+    def _is_ollama_backend(cfg: Dict[str, Any]) -> bool:
+        base_url = str(cfg.get("base_url", "")).rstrip("/")
+        api_key = str(cfg.get("api_key", "")).lower()
+        return api_key == "ollama" or ":11434" in base_url or base_url.endswith("/api")
+
+    @staticmethod
+    def _ollama_root(base_url: str) -> str:
+        root = base_url.rstrip("/")
+        for suffix in ("/v1", "/api"):
+            if root.endswith(suffix):
+                return root[: -len(suffix)]
+        return root
+
+    def _post_ollama_chat(
+        self, cfg: Dict[str, Any], messages: List[Dict[str, str]], max_tokens: int
+    ) -> str:
+        url = self._ollama_root(cfg["base_url"]) + "/api/chat"
+        payload: Dict[str, Any] = {
+            "model": cfg["model"],
+            "messages": messages,
+            "stream": False,
+            "think": False,
+            "keep_alive": cfg.get("keep_alive", "30m"),
+            "options": {"num_predict": max_tokens},
+        }
+        extra_body = cfg.get("extra_body")
+        if isinstance(extra_body, dict):
+            for k, v in extra_body.items():
+                if k not in ("reasoning_effort", "think"):
+                    payload[k] = v
+        payload["think"] = False
+        payload.setdefault("keep_alive", "30m")
+
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=240.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return str((body.get("message") or {}).get("content") or "").strip()
+
+    def _post_ollama_generate(
+        self, cfg: Dict[str, Any], prompt: str, max_tokens: int
+    ) -> str:
+        url = self._ollama_root(cfg["base_url"]) + "/api/generate"
+        payload: Dict[str, Any] = {
+            "model": cfg["model"],
+            "prompt": prompt,
+            "stream": False,
+            "think": False,
+            "keep_alive": cfg.get("keep_alive", "30m"),
+            "options": {"num_predict": max_tokens},
+        }
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=240.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return str(body.get("response") or "").strip()
+
     def _post_chat_completions(
         self, cfg: Dict[str, Any], messages: List[Dict[str, str]], max_tokens: int
     ) -> str:
+        if self._is_ollama_backend(cfg):
+            return self._post_ollama_chat(cfg, messages, max_tokens)
+
         url = cfg["base_url"].rstrip("/") + "/chat/completions"
         payload: Dict[str, Any] = {
             "model": cfg["model"],
