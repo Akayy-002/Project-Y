@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 from urllib.parse import unquote, urlparse
 
 from brain import BrainShelf
+from hear import FINISH_MS, SILENCE_MS, EarEngine
 from personality import (
     THEMES,
     get_quiz_questions,
@@ -18,6 +19,7 @@ from personality import (
     score_quiz,
     update_traits,
 )
+from voice import CACHE_DIR, VoiceEngine, chunk_text
 
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -78,9 +80,23 @@ class HubHandler(BaseHTTPRequestHandler):
     """Handles static viewer/ files, GET /health, GET /api/avatars, and POST /chat."""
 
     brain_shelf: BrainShelf = None  # type: ignore[assignment]
+    voice_engine: VoiceEngine = None  # type: ignore[assignment]
+    ear_engine: EarEngine = None  # type: ignore[assignment]
 
     def log_message(self, format: str, *args: Any) -> None:
         return
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
     def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -112,6 +128,32 @@ class HubHandler(BaseHTTPRequestHandler):
                 "profile": load_profile(),
                 "themes": THEMES,
             })
+            return
+
+        if req_path == "/api/voice/config":
+            self._send_json(200, {
+                "silence_ms": SILENCE_MS,
+                "finish_ms": FINISH_MS,
+                "chunk_chars": 170,
+                "stt_model": "small.en",
+                "stt_device": "cpu",
+            })
+            return
+
+        if req_path.startswith("/voice_cache/"):
+            fname = os.path.basename(req_path)
+            target = os.path.abspath(os.path.join(CACHE_DIR, fname))
+            cache_abs = os.path.abspath(CACHE_DIR)
+            if not target.startswith(cache_abs + os.sep) or not os.path.isfile(target):
+                self._send_json(404, {"error": "Not Found"})
+                return
+            with open(target, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         rel_path = "index.html" if req_path == "/" else req_path.lstrip("/")
@@ -148,10 +190,34 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         raw = self.rfile.read(length) if length > 0 else b"{}"
+
+        if req_path == "/api/stt":
+            if not raw:
+                self._send_json(400, {"error": "Empty audio payload"})
+                return
+            try:
+                res = self.ear_engine.transcribe_wav_bytes(raw)
+                self._send_json(200, res)
+            except Exception as exc:
+                self._send_json(500, {"error": f"STT failed: {type(exc).__name__}"})
+            return
+
         try:
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             self._send_json(400, {"error": "Invalid JSON"})
+            return
+
+        if req_path == "/api/tts":
+            text = payload.get("text", "")
+            chunks = chunk_text(text, max_chars=int(payload.get("max_chars", 170)))
+            self._send_json(200, {"chunks": chunks})
+            return
+
+        if req_path == "/api/tts/chunk":
+            text = payload.get("text", "")
+            res = self.voice_engine.synthesize_chunk(text)
+            self._send_json(200, res)
             return
 
         if req_path == "/api/personality/quiz":
@@ -208,7 +274,13 @@ class HubHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     shelf = BrainShelf(CONFIG_PATH)
+    voice = VoiceEngine(shelf.config)
+    voice.start_warmup_loop(interval_s=600)
+    ears = EarEngine(model_size="small.en")
+
     HubHandler.brain_shelf = shelf
+    HubHandler.voice_engine = voice
+    HubHandler.ear_engine = ears
     host = "127.0.0.1"
     port = int(shelf.config.get("hub_port") or shelf.config.get("server", {}).get("port", 4700))
 

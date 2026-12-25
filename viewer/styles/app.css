@@ -8,6 +8,7 @@
   --accent-2: #60a5fa;
   --warn: #f59e0b;
   --danger: #f87171;
+  --mouth-open: 0;
 }
 
 * {
@@ -152,7 +153,8 @@ select {
 }
 
 body[data-state="speaking"] .pack-sprite {
-  animation: avatar-speak-bounce 0.42s ease-in-out infinite;
+  animation: none;
+  transform: translateY(calc(var(--mouth-open) * -8px)) scaleY(calc(1 + var(--mouth-open) * 0.06));
 }
 
 body[data-state="thinking"] .pack-sprite {
@@ -432,6 +434,32 @@ body[data-state="working"] .pack-sprite {
 .quiz-opt.selected {
   border-color: var(--accent);
   background: rgba(94, 234, 212, 0.14);
+  color: var(--accent);
+}
+
+.top-btn.danger {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.top-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ptt-btn {
+  background: #172234;
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  padding: 0 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ptt-btn.listening {
+  background: rgba(94, 234, 212, 0.2);
+  border-color: var(--accent);
   color: var(--accent);
 }
 
