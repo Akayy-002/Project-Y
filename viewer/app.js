@@ -25,6 +25,7 @@
   const els = {
     healthDot: document.getElementById("health-dot"),
     brainPill: document.getElementById("brain-pill"),
+    pcPill: document.getElementById("pc-pill"),
     statePill: document.getElementById("state-pill"),
     exprPill: document.getElementById("expr-pill"),
     avatarModeSelect: document.getElementById("avatar-mode-select"),
@@ -89,7 +90,7 @@
     const normalized = VALID_STATES.has(nextState) ? nextState : "idle";
     state.systemState = normalized;
     document.body.dataset.state = normalized;
-    els.statePill.textContent = `state: ${normalized}`;
+    els.statePill.textContent = normalized;
     if (els.stateTestSelect.value !== normalized) {
       els.stateTestSelect.value = normalized;
     }
@@ -259,9 +260,11 @@
     const wrapper = document.createElement("div");
     wrapper.className = `msg ${role}`;
 
+    const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const meta = document.createElement("div");
     meta.className = "msg-meta";
-    meta.textContent = metaText || (role === "user" ? "You" : "Project Y");
+    const baseLabel = metaText || (role === "user" ? "You" : "LEO");
+    meta.textContent = `${baseLabel} · ${ts}`;
 
     const body = document.createElement("div");
     body.className = "msg-body";
@@ -434,9 +437,14 @@
       const resp = await fetch("/health");
       const data = await resp.json();
       els.brainPill.textContent = `brain: ${data.active_brain || "unknown"}`;
+      if (els.pcPill) {
+        const pcOnline = Boolean(data.pc_node && data.pc_node.online);
+        els.pcPill.textContent = `pc: ${pcOnline ? "online" : "offline"}`;
+      }
       els.healthDot.classList.toggle("online", Boolean(data.reachable));
     } catch (_err) {
       els.brainPill.textContent = "brain: offline";
+      if (els.pcPill) els.pcPill.textContent = "pc: --";
       els.healthDot.classList.remove("online");
     }
   }
@@ -499,7 +507,7 @@
       }
 
       setSystemState("speaking");
-      handleAssistantReply(data.reply || "", `Project Y · ${data.latency_s ?? "?"}s`);
+      handleAssistantReply(data.reply || "", `LEO · ${data.latency_s ?? "?"}s`);
       setTimeout(() => setSystemState("idle"), 1600);
     } catch (_err) {
       appendMessage("assistant", "Failed to reach Hub server.", "System");
@@ -570,11 +578,11 @@
         return;
       }
       if (data.text) {
-        if (state.wakeWordEnabled && !/\b(hey y|project y)\b/i.test(data.text)) {
+        if (state.wakeWordEnabled && !/\b(hey leo|leo)\b/i.test(data.text)) {
           setSystemState("idle");
           return;
         }
-        els.chatInput.value = data.text.replace(/\b(hey y|project y)\b/gi, "").trim();
+        els.chatInput.value = data.text.replace(/\b(hey leo|leo)\b/gi, "").trim();
         els.chatForm.dispatchEvent(new Event("submit"));
       } else {
         setSystemState("idle");
@@ -803,7 +811,6 @@
       }
 
       if (quizState.profile) {
-        applyThemeTokens(quizState.profile.theme_tokens);
         if (quizState.profile.theme) els.themeSelect.value = quizState.profile.theme;
       } else {
         quizState.round = 1;
