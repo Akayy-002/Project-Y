@@ -6,3 +6,7 @@ __pycache__/
 voice_cache/
 config.json
 logs/
+
+config.json
+deploy/pc-node/config.json
+deploy/pc-node/pc_node.token
