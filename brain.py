@@ -201,8 +201,12 @@ class BrainShelf:
 
         name, cfg = self._get_brain_cfg(brain_name)
         messages: List[Dict[str, str]] = []
-        if self.system_prompt:
-            messages.append({"role": "system", "content": self.system_prompt})
+        honesty_rule = (
+            "HONESTY RULE: NEVER claim a device action succeeded unless a tool call actually ran "
+            "and returned ok=True. If a tool isn't available or lacks admin privileges, say so plainly in one sentence."
+        )
+        sys_block = f"{self.system_prompt}\n{honesty_rule}".strip() if self.system_prompt else honesty_rule
+        messages.append({"role": "system", "content": sys_block})
         messages.extend(self.history)
 
         mem_ctx = self.memory.retrieve_context(message)

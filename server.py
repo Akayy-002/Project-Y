@@ -128,6 +128,21 @@ class HubHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "Forbidden"})
             return
 
+        if req_path == "/favicon.ico":
+            fav = os.path.join(VIEWER_DIR, "favicon.svg")
+            if os.path.isfile(fav):
+                with open(fav, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(204)
+                self.end_headers()
+            return
+
         if req_path == "/health":
             health = self.brain_shelf.health()
             pc_hb = self.brain_shelf.tools.pc_heartbeat(timeout_s=1.0)
@@ -138,7 +153,11 @@ class HubHandler(BaseHTTPRequestHandler):
         if req_path == "/api/tools/health":
             self._send_json(200, {
                 "pc_node": self.brain_shelf.tools.pc_heartbeat(timeout_s=2.0),
-                "tools": ["web_search", "apps", "media", "stats", "files"],
+                "tools": [
+                    "web_search", "apps", "media", "stats", "files",
+                    "get_system_time", "sync_system_time", "open_app", "list_apps",
+                    "set_volume", "toggle_mute",
+                ],
                 "targets": ["laptop", "pc", "both"],
             })
             return

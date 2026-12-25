@@ -521,9 +521,11 @@
   let micStream = null;
   let micCtx = null;
   let micProcessor = null;
+  let micWorkletUrl = null;
   let recordedPcm = [];
   let isRecording = false;
   let silenceTimer = null;
+  let heardSpeech = false;
   let voiceCfg = { silence_ms: 700, finish_ms: 900 };
 
   function encodeWav16kMono(samples, sampleRate) {
@@ -557,20 +559,45 @@
     isRecording = false;
     clearTimeout(silenceTimer);
     els.pttBtn.classList.remove("listening");
-    if (micProcessor) micProcessor.disconnect();
-    if (micStream) micStream.getTracks().forEach((t) => t.stop());
+    if (micProcessor) {
+      try { micProcessor.disconnect(); } catch (_err) {}
+      micProcessor = null;
+    }
+    if (micStream) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+    }
+    const sampleRate = micCtx ? micCtx.sampleRate : 48000;
+    if (micCtx) {
+      try { await micCtx.close(); } catch (_err) {}
+      micCtx = null;
+    }
+    if (micWorkletUrl) {
+      URL.revokeObjectURL(micWorkletUrl);
+      micWorkletUrl = null;
+    }
 
     const totalLen = recordedPcm.reduce((acc, a) => acc + a.length, 0);
+    if (totalLen === 0) {
+      appendMessage("assistant", "Didn't catch any audio — check your mic and try again.", "System");
+      setSystemState("idle");
+      return;
+    }
     const merged = new Float32Array(totalLen);
     let offset = 0;
     for (const chunk of recordedPcm) { merged.set(chunk, offset); offset += chunk.length; }
     recordedPcm = [];
 
-    const wavBlob = encodeWav16kMono(merged, micCtx ? micCtx.sampleRate : 48000);
+    const wavBlob = encodeWav16kMono(merged, sampleRate);
     setSystemState("thinking");
     try {
       const resp = await fetch("/api/stt", { method: "POST", body: wavBlob });
-      const data = await resp.json();
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        appendMessage("assistant", data.error || `Voice transcription failed (HTTP ${resp.status}).`, "System");
+        setSystemState("idle");
+        return;
+      }
       if (data.interrupt) {
         stopPlayback();
         appendMessage("assistant", "Playback interrupted.", "System");
@@ -585,41 +612,82 @@
         els.chatInput.value = data.text.replace(/\b(hey leo|leo)\b/gi, "").trim();
         els.chatForm.dispatchEvent(new Event("submit"));
       } else {
+        appendMessage("assistant", "Didn't catch anything — try speaking closer to the mic or pause slightly before stopping.", "System");
         setSystemState("idle");
       }
     } catch (_err) {
+      appendMessage("assistant", "Voice transcription request failed — check that the Hub server is running.", "System");
       setSystemState("idle");
     }
   }
 
+  function handleMicFrame(input) {
+    if (!isRecording) return;
+    recordedPcm.push(new Float32Array(input));
+    let peak = 0;
+    for (let i = 0; i < input.length; i++) peak = Math.max(peak, Math.abs(input[i]));
+    const pauseTimeoutMs = Math.max((voiceCfg.finish_ms || 900) + (voiceCfg.silence_ms || 700), 2200);
+    if (peak > 0.02) {
+      heardSpeech = true;
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(stopRecordingAndTranscribe, pauseTimeoutMs);
+    }
+  }
+
   async function startRecording() {
-    if (isRecording || !navigator.mediaDevices) return;
+    if (isRecording) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      appendMessage("assistant", "Microphone API unavailable in this browser context.", "System");
+      return;
+    }
     stopPlayback();
-    isRecording = true;
     recordedPcm = [];
+    heardSpeech = false;
+
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (_err) {
+      appendMessage("assistant", "Microphone unavailable or permission denied.", "System");
+      setSystemState("idle");
+      return;
+    }
+
+    isRecording = true;
     els.pttBtn.classList.add("listening");
     setSystemState("listening");
 
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     micCtx = new AudioCtx();
     const src = micCtx.createMediaStreamSource(micStream);
-    micProcessor = micCtx.createScriptProcessor(4096, 1, 1);
-    src.connect(micProcessor);
-    micProcessor.connect(micCtx.destination);
 
-    micProcessor.onaudioprocess = (ev) => {
-      if (!isRecording) return;
-      const input = ev.inputBuffer.getChannelData(0);
-      recordedPcm.push(new Float32Array(input));
-      let peak = 0;
-      for (let i = 0; i < input.length; i++) peak = Math.max(peak, Math.abs(input[i]));
-      if (peak > 0.025) {
-        clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(stopRecordingAndTranscribe, voiceCfg.finish_ms);
-      }
-    };
-    silenceTimer = setTimeout(stopRecordingAndTranscribe, voiceCfg.finish_ms + voiceCfg.silence_ms);
+    if (micCtx.audioWorklet && window.AudioWorkletNode) {
+      const workletCode = `
+        class LeoCaptureProcessor extends AudioWorkletProcessor {
+          process(inputs) {
+            const ch = inputs[0] && inputs[0][0];
+            if (ch && ch.length) this.port.postMessage(ch);
+            return true;
+          }
+        }
+        registerProcessor("leo-capture-processor", LeoCaptureProcessor);
+      `;
+      micWorkletUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+      await micCtx.audioWorklet.addModule(micWorkletUrl);
+      const node = new AudioWorkletNode(micCtx, "leo-capture-processor");
+      node.port.onmessage = (ev) => handleMicFrame(ev.data);
+      src.connect(node);
+      node.connect(micCtx.destination);
+      micProcessor = node;
+    } else {
+      const node = micCtx.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = (ev) => handleMicFrame(ev.inputBuffer.getChannelData(0));
+      src.connect(node);
+      node.connect(micCtx.destination);
+      micProcessor = node;
+    }
+
+    // Generous initial window before cutting off if user hasn't started speaking yet
+    silenceTimer = setTimeout(stopRecordingAndTranscribe, 4500);
   }
 
   els.muteBtn.textContent = `Mute: ${state.muted ? "On" : "Off"}`;

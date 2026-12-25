@@ -20,7 +20,19 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(ROOT_DIR, "logs")
 AUDIT_LOG_PATH = os.path.join(LOG_DIR, "tool_audit.log")
 
-VALID_TOOLS = ("web_search", "apps", "media", "stats", "files")
+VALID_TOOLS = (
+    "web_search",
+    "apps",
+    "media",
+    "stats",
+    "files",
+    "get_system_time",
+    "sync_system_time",
+    "open_app",
+    "list_apps",
+    "set_volume",
+    "toggle_mute",
+)
 VALID_TARGETS = ("laptop", "pc", "both")
 
 # Strict app allowlist (no raw shell execution)
@@ -318,7 +330,157 @@ class LocalToolExecutor:
             return self._stats()
         if tool == "files":
             return self._files(args)
+        if tool == "get_system_time":
+            return self._get_system_time()
+        if tool == "sync_system_time":
+            return self._sync_system_time()
+        if tool == "open_app":
+            return self._apps({"action": "launch", "app": args.get("name") or args.get("app", "")})
+        if tool == "list_apps":
+            return self._list_apps()
+        if tool == "set_volume":
+            return self._set_volume(args)
+        if tool == "toggle_mute":
+            return self._media({"action": "mute"})
         return _receipt(False, tool, self.device_label, "unknown", error=f"Unknown tool '{tool}'")
+
+    def _get_system_time(self) -> Dict[str, Any]:
+        """Return exact local OS date, time, and Windows timezone (tzutil /g)."""
+        now = datetime.datetime.now().astimezone()
+        tz_name = ""
+        try:
+            res = subprocess.run(
+                ["tzutil", "/g"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                shell=False,
+                check=False,
+            )
+            if res.returncode == 0:
+                tz_name = res.stdout.strip()
+        except Exception:
+            tz_name = ""
+        return _receipt(
+            True,
+            "get_system_time",
+            self.device_label,
+            "read",
+            data={
+                "date": now.strftime("%Y-%m-%d"),
+                "time": now.strftime("%H:%M:%S"),
+                "iso": now.isoformat(timespec="seconds"),
+                "windows_timezone": tz_name or str(now.tzinfo or "unknown"),
+                "utc_offset": now.strftime("%z"),
+            },
+        )
+
+    def _sync_system_time(self) -> Dict[str, Any]:
+        """Run Windows time sync (w32tm /resync) and return real success/error output."""
+        try:
+            res = subprocess.run(
+                ["w32tm", "/resync"],
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                shell=False,
+                check=False,
+            )
+            stdout = (res.stdout or "").strip()
+            stderr = (res.stderr or "").strip()
+            ok = res.returncode == 0
+            err_msg = None if ok else (stderr or stdout or f"w32tm exited with code {res.returncode} (may require administrator privileges or Windows Time service).")
+            return _receipt(
+                ok,
+                "sync_system_time",
+                self.device_label,
+                "resync",
+                data={"returncode": res.returncode, "output": stdout or stderr},
+                error=err_msg,
+            )
+        except Exception as exc:
+            return _receipt(
+                False,
+                "sync_system_time",
+                self.device_label,
+                "resync",
+                error=f"Time sync unavailable: {type(exc).__name__}",
+            )
+
+    def _list_apps(self) -> Dict[str, Any]:
+        """Return the allowlisted app names available for open_app."""
+        return _receipt(
+            True,
+            "list_apps",
+            self.device_label,
+            "list",
+            data={"apps": sorted(self.app_allowlist.keys())},
+        )
+
+    def _set_volume(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Set Windows master speaker volume (0-100) via Win32 Core Audio COM."""
+        raw_level = args.get("level")
+        try:
+            level = int(raw_level)
+        except (TypeError, ValueError):
+            return _receipt(False, "set_volume", self.device_label, "set", error="Field 'level' must be an integer 0-100")
+        level = max(0, min(100, level))
+        scalar = round(level / 100.0, 4)
+        ps_script = (
+            "Add-Type -TypeDefinition @'\n"
+            "using System;\n"
+            "using System.Runtime.InteropServices;\n"
+            "[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+            "interface IAudioEndpointVolume {\n"
+            "  int f1(); int f2(); int f3(); int f4();\n"
+            "  int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);\n"
+            "  int f5(); int GetMasterVolumeLevelScalar(out float pfLevel);\n"
+            "}\n"
+            "[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+            "interface IMMDevice { int Activate(ref Guid iid, int clsCtx, IntPtr p, out IAudioEndpointVolume vol); }\n"
+            "[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+            "interface IMMDeviceEnumerator { int f1(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice dev); }\n"
+            "[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumerator {}\n"
+            "public class AudioVol {\n"
+            "  public static float Set(float v) {\n"
+            "    var e = (IMMDeviceEnumerator)new MMDeviceEnumerator();\n"
+            "    IMMDevice d; e.GetDefaultAudioEndpoint(0, 1, out d);\n"
+            "    var iid = typeof(IAudioEndpointVolume).GUID;\n"
+            "    IAudioEndpointVolume vol; d.Activate(ref iid, 23, IntPtr.Zero, out vol);\n"
+            "    Guid g = Guid.Empty; vol.SetMasterVolumeLevelScalar(v, ref g);\n"
+            "    float cur; vol.GetMasterVolumeLevelScalar(out cur); return cur;\n"
+            "  }\n"
+            "}\n"
+            "'@; "
+            f"$cur = [AudioVol]::Set({scalar}); Write-Output ([math]::Round($cur * 100))"
+        )
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                shell=False,
+                check=False,
+            )
+            if res.returncode == 0:
+                actual = (res.stdout or "").strip()
+                return _receipt(
+                    True,
+                    "set_volume",
+                    self.device_label,
+                    "set",
+                    data={"requested_level": level, "actual_level": int(float(actual)) if actual else level},
+                )
+            return _receipt(
+                False,
+                "set_volume",
+                self.device_label,
+                "set",
+                error=(res.stderr or res.stdout or "Volume control failed").strip(),
+            )
+        except Exception as exc:
+            return _receipt(False, "set_volume", self.device_label, "set", error=f"Volume control failed: {type(exc).__name__}")
 
     def _web_search(self, args: Dict[str, Any]) -> Dict[str, Any]:
         query = str(args.get("query", "")).strip()
@@ -910,6 +1072,15 @@ class ToolBelt:
                         f"RAM {ram.get('percent')}% ({ram.get('used_gb')}/{ram.get('total_gb')} GB), "
                         f"VRAM {d.get('vram_used_mib')}/{d.get('vram_total_mib')} MiB]"
                     )
+                elif tool == "get_system_time" and isinstance(r.get("data"), dict):
+                    d = r["data"]
+                    parts.append(
+                        f"[Receipt {tid}: time@{target} OK — {d.get('date')} {d.get('time')} ({d.get('windows_timezone')})]"
+                    )
+                elif tool == "list_apps" and isinstance(r.get("data"), dict):
+                    parts.append(f"[Receipt {tid}: list_apps@{target} OK — {', '.join(r['data'].get('apps', []))}]")
+                elif tool == "set_volume" and isinstance(r.get("data"), dict):
+                    parts.append(f"[Receipt {tid}: set_volume@{target} OK — {r['data'].get('actual_level')}%]")
                 else:
                     parts.append(f"[Receipt {tid}: {tool}@{target} {r.get('action')} OK]")
             else:
