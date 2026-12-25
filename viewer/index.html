@@ -77,6 +77,27 @@
       </div>
 
       <div class="settings-section">
+        <div class="section-label">Audio Devices</div>
+        <div class="audio-device-group">
+          <label class="setting-field">
+            <span>Microphone Input</span>
+            <select id="mic-device-select" aria-label="Microphone Input">
+              <option value="">System Default Microphone</option>
+            </select>
+          </label>
+          <div class="mic-meter" title="Live microphone input level">
+            <div id="mic-meter-fill" class="mic-meter-fill"></div>
+          </div>
+          <label class="setting-field">
+            <span>Audio Output</span>
+            <select id="output-device-select" aria-label="Audio Output">
+              <option value="">System Default Output</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="settings-section">
         <div class="section-label">Live Persona Sliders</div>
         <div id="sliders-grid" class="sliders-grid"></div>
       </div>
@@ -115,7 +136,10 @@
         </div>
 
         <form id="chat-form" class="chat-form glass">
-          <button id="ptt-btn" class="ptt-btn" type="button" title="Click to talk">Mic</button>
+          <div class="ptt-wrap">
+            <button id="ptt-btn" class="ptt-btn" type="button" title="Click to talk">Mic</button>
+            <div class="ptt-meter" aria-hidden="true"><div id="ptt-meter-fill" class="ptt-meter-fill"></div></div>
+          </div>
           <input id="chat-input" type="text" placeholder="Ask LEO..." autocomplete="off" />
           <button id="send-btn" class="send-btn" type="submit">Send</button>
         </form>

@@ -19,7 +19,10 @@
     activeAudioSource: null,
     audioCtx: null,
     analyser: null,
+    activeAudioEl: null,
     prefetchLog: [],
+    selectedMicId: localStorage.getItem("leo_mic_device_id") || "",
+    selectedOutputId: localStorage.getItem("leo_output_device_id") || "",
   };
 
   const els = {
@@ -59,6 +62,10 @@
     wakeBtn: document.getElementById("wake-btn"),
     stopAudioBtn: document.getElementById("stop-audio-btn"),
     pttBtn: document.getElementById("ptt-btn"),
+    micDeviceSelect: document.getElementById("mic-device-select"),
+    outputDeviceSelect: document.getElementById("output-device-select"),
+    micMeterFill: document.getElementById("mic-meter-fill"),
+    pttMeterFill: document.getElementById("ptt-meter-fill"),
     powerOffBtn: document.getElementById("power-off-btn"),
     shutdownModal: document.getElementById("shutdown-modal"),
     shutdownPcToggle: document.getElementById("shutdown-pc-toggle"),
@@ -289,6 +296,13 @@
 
   function stopPlayback() {
     state.playbackGen += 1;
+    if (state.activeAudioEl) {
+      try {
+        state.activeAudioEl.pause();
+        state.activeAudioEl.currentTime = 0;
+      } catch (_err) {}
+      state.activeAudioEl = null;
+    }
     if (state.activeAudioSource) {
       try { state.activeAudioSource.stop(); } catch (_err) {}
       state.activeAudioSource = null;
@@ -349,6 +363,69 @@
     if (!AudioCtx) return;
     if (!state.audioCtx) state.audioCtx = new AudioCtx();
     if (state.audioCtx.state === "suspended") await state.audioCtx.resume();
+
+    // Route through HTMLAudioElement when output device selection (setSinkId) is available
+    const audioEl = new Audio(chunkInfo.url);
+    audioEl.crossOrigin = "anonymous";
+    let usedSinkId = false;
+    if (state.selectedOutputId && typeof audioEl.setSinkId === "function") {
+      try {
+        await audioEl.setSinkId(state.selectedOutputId);
+        usedSinkId = true;
+      } catch (err) {
+        console.warn("[Audio] setSinkId failed, using default output:", err);
+      }
+    }
+
+    if (usedSinkId) {
+      state.activeAudioEl = audioEl;
+      let playing = true;
+      let analyser = null;
+      try {
+        const elSrc = state.audioCtx.createMediaElementSource(audioEl);
+        analyser = state.audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        elSrc.connect(analyser);
+        analyser.connect(state.audioCtx.destination);
+      } catch (_err) {
+        analyser = null;
+      }
+      const bins = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
+      function tickElLipSync() {
+        if (!playing || gen !== state.playbackGen) {
+          setMouthOpen(0);
+          return;
+        }
+        if (analyser && bins) {
+          analyser.getByteTimeDomainData(bins);
+          let sumSq = 0;
+          for (let i = 0; i < bins.length; i++) {
+            const norm = (bins[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          setMouthOpen(Math.min(1, Math.sqrt(sumSq / bins.length) * 4.5));
+        } else {
+          setMouthOpen(0.35 + Math.random() * 0.25);
+        }
+        requestAnimationFrame(tickElLipSync);
+      }
+      await new Promise((resolve) => {
+        audioEl.onended = () => {
+          playing = false;
+          state.activeAudioEl = null;
+          setMouthOpen(0);
+          resolve();
+        };
+        audioEl.onerror = () => {
+          playing = false;
+          state.activeAudioEl = null;
+          setMouthOpen(0);
+          resolve();
+        };
+        audioEl.play().then(() => requestAnimationFrame(tickElLipSync)).catch(() => resolve());
+      });
+      return;
+    }
 
     const resp = await fetch(chunkInfo.url);
     const arrayBuf = await resp.arrayBuffer();
@@ -526,11 +603,70 @@
   let isRecording = false;
   let silenceTimer = null;
   let heardSpeech = false;
+  let recordedPeak = 0;
+  let recordedPeakRms = 0;
+  let activeMicLabel = "";
   let voiceCfg = { silence_ms: 700, finish_ms: 900 };
+
+  function setMicMeter(rms) {
+    const pct = Math.min(100, Math.round(rms * 500));
+    if (els.micMeterFill) els.micMeterFill.style.width = `${pct}%`;
+    if (els.pttMeterFill) els.pttMeterFill.style.width = `${pct}%`;
+  }
+
+  async function refreshAudioDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter((d) => d.kind === "audioinput");
+      const outputs = devices.filter((d) => d.kind === "audiooutput");
+
+      if (els.micDeviceSelect) {
+        els.micDeviceSelect.innerHTML = '<option value="">System Default Microphone</option>';
+        inputs.forEach((d, idx) => {
+          const opt = document.createElement("option");
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `Microphone ${idx + 1}`;
+          els.micDeviceSelect.appendChild(opt);
+        });
+        els.micDeviceSelect.value = state.selectedMicId || "";
+      }
+
+      if (els.outputDeviceSelect) {
+        els.outputDeviceSelect.innerHTML = '<option value="">System Default Output</option>';
+        outputs.forEach((d, idx) => {
+          const opt = document.createElement("option");
+          opt.value = d.deviceId;
+          opt.textContent = d.label || `Speaker / Output ${idx + 1}`;
+          els.outputDeviceSelect.appendChild(opt);
+        });
+        els.outputDeviceSelect.value = state.selectedOutputId || "";
+      }
+    } catch (err) {
+      console.warn("[Audio] enumerateDevices failed:", err);
+    }
+  }
+
+  if (els.micDeviceSelect) {
+    els.micDeviceSelect.addEventListener("change", (e) => {
+      state.selectedMicId = e.target.value;
+      localStorage.setItem("leo_mic_device_id", state.selectedMicId);
+    });
+  }
+  if (els.outputDeviceSelect) {
+    els.outputDeviceSelect.addEventListener("change", (e) => {
+      state.selectedOutputId = e.target.value;
+      localStorage.setItem("leo_output_device_id", state.selectedOutputId);
+    });
+  }
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener("devicechange", refreshAudioDevices);
+  }
+  refreshAudioDevices();
 
   function encodeWav16kMono(samples, sampleRate) {
     const ratio = sampleRate / 16000;
-    const outLen = Math.floor(samples.length / ratio);
+    const outLen = Math.max(1, Math.floor(samples.length / ratio));
     const buffer = new ArrayBuffer(44 + outLen * 2);
     const view = new DataView(buffer);
     const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
@@ -547,8 +683,13 @@
     view.setUint16(34, 16, true);
     writeStr(36, "data");
     view.setUint32(40, outLen * 2, true);
+    // Box-averaging resample to avoid aliasing when downsampling 48 kHz -> 16 kHz
     for (let i = 0; i < outLen; i++) {
-      const s = Math.max(-1, Math.min(1, samples[Math.floor(i * ratio)] || 0));
+      const start = Math.floor(i * ratio);
+      const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let acc = 0;
+      for (let j = start; j < end; j++) acc += samples[j] || 0;
+      const s = Math.max(-1, Math.min(1, acc / (end - start)));
       view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
     }
     return new Blob([buffer], { type: "audio/wav" });
@@ -559,6 +700,7 @@
     isRecording = false;
     clearTimeout(silenceTimer);
     els.pttBtn.classList.remove("listening");
+    setMicMeter(0);
     if (micProcessor) {
       try { micProcessor.disconnect(); } catch (_err) {}
       micProcessor = null;
@@ -578,6 +720,11 @@
     }
 
     const totalLen = recordedPcm.reduce((acc, a) => acc + a.length, 0);
+    console.info(
+      `[STT] Captured mic="${activeMicLabel}" sr=${sampleRate} samples=${totalLen} ` +
+      `peak=${recordedPeak.toFixed(4)} peakRms=${recordedPeakRms.toFixed(4)} heardSpeech=${heardSpeech}`
+    );
+
     if (totalLen === 0) {
       appendMessage("assistant", "Didn't catch any audio — check your mic and try again.", "System");
       setSystemState("idle");
@@ -593,6 +740,7 @@
     try {
       const resp = await fetch("/api/stt", { method: "POST", body: wavBlob });
       const data = await resp.json().catch(() => ({}));
+      console.info("[STT] Server response:", data);
       if (!resp.ok) {
         appendMessage("assistant", data.error || `Voice transcription failed (HTTP ${resp.status}).`, "System");
         setSystemState("idle");
@@ -612,7 +760,12 @@
         els.chatInput.value = data.text.replace(/\b(hey leo|leo)\b/gi, "").trim();
         els.chatForm.dispatchEvent(new Event("submit"));
       } else {
-        appendMessage("assistant", "Didn't catch anything — try speaking closer to the mic or pause slightly before stopping.", "System");
+        const dbg = data.debug ? ` (peak=${data.debug.peak}, dur=${data.debug.duration_s}s)` : "";
+        appendMessage(
+          "assistant",
+          `Didn't catch anything${dbg} — check your selected Microphone Input in Settings or speak closer to the mic.`,
+          "System"
+        );
         setSystemState("idle");
       }
     } catch (_err) {
@@ -625,9 +778,20 @@
     if (!isRecording) return;
     recordedPcm.push(new Float32Array(input));
     let peak = 0;
-    for (let i = 0; i < input.length; i++) peak = Math.max(peak, Math.abs(input[i]));
+    let sumSq = 0;
+    for (let i = 0; i < input.length; i++) {
+      const v = input[i];
+      const av = Math.abs(v);
+      if (av > peak) peak = av;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / input.length);
+    if (peak > recordedPeak) recordedPeak = peak;
+    if (rms > recordedPeakRms) recordedPeakRms = rms;
+    setMicMeter(rms);
+
     const pauseTimeoutMs = Math.max((voiceCfg.finish_ms || 900) + (voiceCfg.silence_ms || 700), 2200);
-    if (peak > 0.02) {
+    if (peak > 0.015) {
       heardSpeech = true;
       clearTimeout(silenceTimer);
       silenceTimer = setTimeout(stopRecordingAndTranscribe, pauseTimeoutMs);
@@ -643,14 +807,34 @@
     stopPlayback();
     recordedPcm = [];
     heardSpeech = false;
+    recordedPeak = 0;
+    recordedPeakRms = 0;
 
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (_err) {
-      appendMessage("assistant", "Microphone unavailable or permission denied.", "System");
-      setSystemState("idle");
-      return;
+      const constraint = state.selectedMicId
+        ? { audio: { deviceId: { exact: state.selectedMicId } } }
+        : { audio: true };
+      micStream = await navigator.mediaDevices.getUserMedia(constraint);
+    } catch (err) {
+      if (state.selectedMicId) {
+        console.warn("[Audio] Selected mic unavailable, falling back to default:", err);
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (_err2) {
+          appendMessage("assistant", "Microphone unavailable or permission denied.", "System");
+          setSystemState("idle");
+          return;
+        }
+      } else {
+        appendMessage("assistant", "Microphone unavailable or permission denied.", "System");
+        setSystemState("idle");
+        return;
+      }
     }
+
+    const track = micStream.getAudioTracks()[0];
+    activeMicLabel = track ? track.label : "unknown";
+    await refreshAudioDevices();
 
     isRecording = true;
     els.pttBtn.classList.add("listening");
@@ -658,6 +842,7 @@
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     micCtx = new AudioCtx();
+    console.info(`[STT] Listening on mic="${activeMicLabel}" sampleRate=${micCtx.sampleRate}`);
     const src = micCtx.createMediaStreamSource(micStream);
 
     if (micCtx.audioWorklet && window.AudioWorkletNode) {

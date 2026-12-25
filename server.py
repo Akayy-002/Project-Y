@@ -249,8 +249,16 @@ class HubHandler(BaseHTTPRequestHandler):
                 return
             try:
                 res = self.ear_engine.transcribe_wav_bytes(raw)
+                dbg = res.get("debug", {})
+                print(
+                    f"[STT] bytes={dbg.get('bytes', len(raw))} sr={dbg.get('sample_rate')} "
+                    f"dur={dbg.get('duration_s')}s peak={dbg.get('peak')} rms={dbg.get('rms')} "
+                    f"vad_fb={dbg.get('vad_fallback')} lat={res.get('latency_s')}s text={res.get('text')!r}",
+                    flush=True,
+                )
                 self._send_json(200, res)
             except Exception as exc:
+                print(f"[STT] ERROR bytes={len(raw)} err={type(exc).__name__}: {exc}", flush=True)
                 self._send_json(500, {"error": f"STT failed: {type(exc).__name__}"})
             return
 
