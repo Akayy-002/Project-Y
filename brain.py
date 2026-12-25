@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from memory import MemoryEngine
 from personality import PROFILE_PATH, load_profile
+from tools import ToolBelt
 
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
@@ -30,6 +31,7 @@ class BrainShelf:
         self.history: List[Dict[str, str]] = []
         self.system_prompt: str = ""
         self.memory = MemoryEngine()
+        self.tools = ToolBelt(self.config)
         self.reload_persona()
 
     def reload_persona(self) -> None:
@@ -159,16 +161,29 @@ class BrainShelf:
 
         latency_s = round(time.perf_counter() - t0, 3)
 
+        clean_reply, tool_calls = self.tools.parse_tool_tags(reply)
+        receipts: List[Dict[str, Any]] = []
+        if tool_calls:
+            for call in tool_calls:
+                receipts.append(self.tools.execute(call["tool"], call["target"], call["args"]))
+            summary = self.tools.format_receipt_summary(receipts)
+            reply = f"{clean_reply} {summary}".strip() if clean_reply else summary
+        else:
+            reply = clean_reply
+
         self.history.append({"role": "user", "content": message})
         self.history.append({"role": "assistant", "content": reply})
         max_msgs = self.history_max_turns * 2
         if len(self.history) > max_msgs:
             self.history = self.history[-max_msgs:]
 
-        return {
+        out: Dict[str, Any] = {
             "reply": reply,
             "brain": name,
             "model": cfg["model"],
             "latency_s": latency_s,
             "retried": retried,
         }
+        if receipts:
+            out["tool_receipts"] = receipts
+        return out

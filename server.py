@@ -37,7 +37,16 @@ def _is_blocked_path(url_path: str) -> bool:
         if (
             part == ".."
             or part.startswith(".")
-            or part.lower() in ("config.json", "personality_profile.json", "user_profile.md", "memory")
+            or part.lower() in (
+                "config.json",
+                "personality_profile.json",
+                "user_profile.md",
+                "memory",
+                "logs",
+                "tool_audit.log",
+                "tools.py",
+                "y_node.py",
+            )
         ):
             return True
     return False
@@ -115,7 +124,22 @@ class HubHandler(BaseHTTPRequestHandler):
             return
 
         if req_path == "/health":
-            self._send_json(200, self.brain_shelf.health())
+            health = self.brain_shelf.health()
+            pc_hb = self.brain_shelf.tools.pc_heartbeat(timeout_s=1.0)
+            health["pc_node"] = {"online": pc_hb.get("online", False), "host": pc_hb.get("host")}
+            self._send_json(200, health)
+            return
+
+        if req_path == "/api/tools/health":
+            self._send_json(200, {
+                "pc_node": self.brain_shelf.tools.pc_heartbeat(timeout_s=2.0),
+                "tools": ["web_search", "apps", "media", "stats", "files"],
+                "targets": ["laptop", "pc", "both"],
+            })
+            return
+
+        if req_path == "/api/tools/audit":
+            self._send_json(200, {"entries": self.brain_shelf.tools.recent_audit(limit=20)})
             return
 
         if req_path == "/api/avatars":
@@ -230,6 +254,14 @@ class HubHandler(BaseHTTPRequestHandler):
                 msgs = self.brain_shelf.history
             res = self.brain_shelf.memory.reflect_session(msgs)
             self._send_json(200, res)
+            return
+
+        if req_path == "/api/tools/run":
+            tool = payload.get("tool", "")
+            target = payload.get("target", "laptop")
+            args = payload.get("args", {})
+            receipt = self.brain_shelf.tools.execute(tool, target, args)
+            self._send_json(200 if receipt.get("ok") else 400, receipt)
             return
 
         if req_path == "/api/personality/quiz":
