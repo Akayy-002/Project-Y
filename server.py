@@ -29,10 +29,15 @@ CONFIG_PATH = os.path.join(ROOT_DIR, "config.json")
 
 
 def _is_blocked_path(url_path: str) -> bool:
-    """Block config.json, .git/, dotfiles, and path traversal."""
+    """Block config.json, .git/, dotfiles, memory/logs internals, and path traversal."""
     decoded = unquote(url_path)
     normalized = posixpath.normpath(decoded)
     parts = [p for p in normalized.split("/") if p]
+    if not parts:
+        return False
+    first_lower = parts[0].lower()
+    if first_lower in ("memory", "logs", "tools.py", "y_node.py"):
+        return True
     for part in parts:
         if (
             part == ".."
@@ -41,8 +46,6 @@ def _is_blocked_path(url_path: str) -> bool:
                 "config.json",
                 "personality_profile.json",
                 "user_profile.md",
-                "memory",
-                "logs",
                 "tool_audit.log",
                 "tools.py",
                 "y_node.py",

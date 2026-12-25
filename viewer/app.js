@@ -178,7 +178,38 @@
     requestAnimationFrame(drawLive2DFallback);
   }
 
+  function loadLocalScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`);
+      if (existing) {
+        resolve();
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load ${src}`));
+      document.head.appendChild(s);
+    });
+  }
+
   async function initLive2DMode() {
+    if (state.live2dModels.length > 0 && window.PIXI) {
+      try {
+        if (!window.Live2DCubismCore) {
+          await loadLocalScript("/vendor/live2dcubismcore.min.js");
+        }
+        if (window.Live2DCubismCore && !window.PIXI.live2d) {
+          await loadLocalScript("/vendor/pixi-live2d-display-cubism4.min.js");
+        }
+      } catch (_err) {
+        els.live2dStatus.textContent = "Live2D Cubism Core missing under /vendor/ — safe fallback";
+        requestAnimationFrame(drawLive2DFallback);
+        return;
+      }
+    }
+
     if (state.live2dModels.length > 0 && window.PIXI && window.PIXI.live2d) {
       try {
         const modelInfo = state.live2dModels[0];
@@ -200,7 +231,8 @@
         els.live2dStatus.textContent = "Live2D rig load failed — using safe canvas fallback";
       }
     } else {
-      els.live2dStatus.textContent = "Live2D Loader Ready (no .model3.json rig — safe fallback)";
+      const pixiVer = window.PIXI ? `PIXI v${window.PIXI.VERSION}` : "Canvas";
+      els.live2dStatus.textContent = `Live2D Loader Ready (${pixiVer}, no .model3.json rig — safe fallback)`;
     }
     requestAnimationFrame(drawLive2DFallback);
   }
