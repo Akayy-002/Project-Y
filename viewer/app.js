@@ -58,6 +58,14 @@
     wakeBtn: document.getElementById("wake-btn"),
     stopAudioBtn: document.getElementById("stop-audio-btn"),
     pttBtn: document.getElementById("ptt-btn"),
+    powerOffBtn: document.getElementById("power-off-btn"),
+    shutdownModal: document.getElementById("shutdown-modal"),
+    shutdownPcToggle: document.getElementById("shutdown-pc-toggle"),
+    cancelShutdownBtn: document.getElementById("cancel-shutdown-btn"),
+    cancelShutdownBtn2: document.getElementById("cancel-shutdown-btn-2"),
+    confirmShutdownBtn: document.getElementById("confirm-shutdown-btn"),
+    offlineOverlay: document.getElementById("offline-overlay"),
+    offlineDetail: document.getElementById("offline-detail"),
   };
 
   const quizState = {
@@ -622,6 +630,38 @@
   });
 
   els.stopAudioBtn.addEventListener("click", stopPlayback);
+  els.powerOffBtn.addEventListener("click", () => {
+    els.shutdownModal.hidden = false;
+  });
+  const closeShutdownModal = () => { els.shutdownModal.hidden = true; };
+  els.cancelShutdownBtn.addEventListener("click", closeShutdownModal);
+  els.cancelShutdownBtn2.addEventListener("click", closeShutdownModal);
+  els.confirmShutdownBtn.addEventListener("click", async () => {
+    els.confirmShutdownBtn.disabled = true;
+    stopPlayback();
+    const stopPc = Boolean(els.shutdownPcToggle.checked);
+    try {
+      const resp = await fetch("/api/system/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shutdown_pc_node: stopPc }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      els.shutdownModal.hidden = true;
+      els.offlineDetail.textContent = stopPc
+        ? (data.pc_node && data.pc_node.ok
+          ? "Hub server and PC node have stopped cleanly."
+          : "Hub server stopped cleanly (PC node was offline or unchanged).")
+        : "The Hub server has stopped cleanly. You can close this window.";
+      els.offlineOverlay.hidden = false;
+      els.healthDot.classList.remove("online");
+      setTimeout(() => { try { window.close(); } catch (_err) {} }, 250);
+    } catch (_err) {
+      els.shutdownModal.hidden = true;
+      els.offlineDetail.textContent = "Hub server stopped or unreachable.";
+      els.offlineOverlay.hidden = false;
+    }
+  });
   els.pttBtn.addEventListener("click", () => {
     if (isRecording) stopRecordingAndTranscribe();
     else startRecording();

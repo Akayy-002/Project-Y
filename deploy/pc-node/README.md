@@ -35,6 +35,14 @@ Target PC: **192.168.29.200:4710** (Windows desktop, static LAN IP via DHCP rese
    ```
    Confirm `[PASS] pc_node_heartbeat` and that the `CHANGE-ME` token warning is gone.
 
+## Auto-Start on Desktop PC Logon (Task Scheduler)
+Run in PowerShell on the desktop PC (`C:\project-y-node\` adjusted to your folder):
+```powershell
+$action = New-ScheduledTaskAction -Execute "pythonw.exe" -Argument "y_node.py --host 0.0.0.0 --port 4710" -WorkingDirectory "C:\project-y-node"
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+Register-ScheduledTask -TaskName "ProjectY-WorkerNode" -Action $action -Trigger $trigger -Description "Auto-start Project Y worker node silently at logon" -RunLevel Limited
+```
+
 ## Secret Rotation Reminder
 - Rotate `pc_node.token` immediately if you suspect exposure or whenever changing LAN networks.
 - Keep `config.json` strictly in `.gitignore`; only `config.example.json` (with `"CHANGE-ME"`) is tracked in Git.

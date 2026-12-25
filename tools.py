@@ -735,6 +735,40 @@ class ToolBelt:
                 "error": "PC offline",
             }
 
+    def pc_shutdown(self, timeout_s: float = 3.0) -> Dict[str, Any]:
+        """Send authenticated shutdown signal to desktop PC y_node.py without leaking secrets."""
+        url = f"http://{self.pc_host}:{self.pc_port}/shutdown"
+        req = urllib.request.Request(url, data=b"{}", method="POST")
+        req.add_header("Content-Type", "application/json")
+        if self._pc_token:
+            req.add_header("X-Y-Node-Token", self._pc_token)
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            return {
+                "ok": bool(body.get("ok")),
+                "shutting_down": bool(body.get("shutting_down")),
+                "host": self.pc_host,
+                "port": self.pc_port,
+            }
+        except urllib.error.HTTPError as exc:
+            return {
+                "ok": False,
+                "host": self.pc_host,
+                "port": self.pc_port,
+                "status": "auth_error" if exc.code in (401, 403) else "http_error",
+                "error": f"HTTP {exc.code}",
+            }
+        except Exception:
+            return {
+                "ok": False,
+                "host": self.pc_host,
+                "port": self.pc_port,
+                "status": "pc_offline",
+                "error": "PC offline",
+            }
+
     def _call_pc(self, tool: str, args: Dict[str, Any], timeout_s: float = 8.0) -> Dict[str, Any]:
         url = f"http://{self.pc_host}:{self.pc_port}/tool"
         payload = json.dumps({"tool": tool, "args": args}).encode("utf-8")

@@ -4,6 +4,8 @@ import json
 import mimetypes
 import os
 import posixpath
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
 from urllib.parse import unquote, urlparse
@@ -265,6 +267,28 @@ class HubHandler(BaseHTTPRequestHandler):
             args = payload.get("args", {})
             receipt = self.brain_shelf.tools.execute(tool, target, args)
             self._send_json(200 if receipt.get("ok") else 400, receipt)
+            return
+
+        if req_path == "/api/system/shutdown":
+            client_ip = self.client_address[0] if self.client_address else ""
+            if client_ip not in ("127.0.0.1", "::1"):
+                self._send_json(403, {"ok": False, "error": "Forbidden: loopback only"})
+                return
+            stop_pc = bool(payload.get("shutdown_pc_node", False))
+            pc_res = None
+            if stop_pc:
+                pc_res = self.brain_shelf.tools.pc_shutdown(timeout_s=3.0)
+            self._send_json(200, {
+                "ok": True,
+                "shutting_down": True,
+                "pc_node": pc_res,
+            })
+
+            def _shutdown_hub() -> None:
+                time.sleep(0.25)
+                self.server.shutdown()
+
+            threading.Thread(target=_shutdown_hub, daemon=True).start()
             return
 
         if req_path == "/api/personality/quiz":

@@ -40,6 +40,7 @@
         <button id="mute-btn" class="top-btn" type="button">Mute: Off</button>
         <button id="wake-btn" class="top-btn" type="button">Wake: Off</button>
         <button id="stop-audio-btn" class="top-btn danger" type="button">Stop</button>
+        <button id="power-off-btn" class="top-btn danger power-btn" type="button" title="Shut down Project Y">Power Off</button>
       </div>
     </header>
 
@@ -103,6 +104,35 @@
         <span id="quiz-progress" class="muted">0 / 50 answered</span>
         <button id="quiz-next-btn" class="top-btn accent" type="button">Next Round</button>
       </div>
+    </div>
+  </div>
+
+  <div id="shutdown-modal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-compact" role="dialog" aria-label="Power Off Project Y">
+      <div class="modal-header">
+        <div>
+          <h2>Power Off Project Y</h2>
+          <p class="muted">Stop the local Hub server cleanly.</p>
+        </div>
+        <button id="cancel-shutdown-btn" class="mini-btn" type="button">Cancel</button>
+      </div>
+      <div class="shutdown-body">
+        <label class="checkbox-row">
+          <input id="shutdown-pc-toggle" type="checkbox" />
+          <span>Also stop PC node (<code>y_node.py</code>) if online</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button id="cancel-shutdown-btn-2" class="mini-btn" type="button">Cancel</button>
+        <button id="confirm-shutdown-btn" class="top-btn danger" type="button">Power Off</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="offline-overlay" class="modal-backdrop" hidden>
+    <div class="modal-card modal-compact offline-card">
+      <h2>Project Y is offline</h2>
+      <p class="muted" id="offline-detail">The Hub server has stopped cleanly. You can close this window.</p>
     </div>
   </div>
 

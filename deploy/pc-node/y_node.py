@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import socket
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
@@ -103,6 +104,14 @@ class YNodeHandler(BaseHTTPRequestHandler):
             args = payload.get("args", {})
             receipt = self.executor.execute(tool, args)
             self._send_json(200 if receipt.get("ok") else 400, receipt)
+            return
+
+        if self.path == "/shutdown":
+            self._send_json(200, {"ok": True, "role": "pc_node", "shutting_down": True})
+            def _stop() -> None:
+                time.sleep(0.2)
+                self.server.shutdown()
+            threading.Thread(target=_stop, daemon=True).start()
             return
 
         self._send_json(404, {"error": "Not Found"})
