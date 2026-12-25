@@ -2,6 +2,7 @@
 
 import ctypes
 import datetime
+import glob
 import html.parser
 import json
 import os
@@ -32,6 +33,11 @@ VALID_TOOLS = (
     "list_apps",
     "set_volume",
     "toggle_mute",
+    "lock_screen",
+    "get_clipboard",
+    "set_clipboard",
+    "take_screenshot",
+    "list_running_apps",
 )
 VALID_TARGETS = ("laptop", "pc", "both")
 
@@ -41,11 +47,84 @@ DEFAULT_APP_ALLOWLIST: Dict[str, Dict[str, Any]] = {
     "calculator": {"exe": "calc.exe", "proc": "CalculatorApp.exe"},
     "calc": {"exe": "calc.exe", "proc": "CalculatorApp.exe"},
     "explorer": {"exe": "explorer.exe", "proc": "explorer.exe"},
-    "edge": {"exe": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "proc": "msedge.exe"},
-    "chrome": {"exe": r"C:\Program Files\Google\Chrome\Application\chrome.exe", "proc": "chrome.exe"},
+    "edge": {
+        "exe": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "candidates": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+        "proc": "msedge.exe",
+    },
+    "chrome": {
+        "exe": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        "candidates": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ],
+        "proc": "chrome.exe",
+    },
     "terminal": {"exe": "wt.exe", "proc": "WindowsTerminal.exe"},
     "taskmgr": {"exe": "taskmgr.exe", "proc": "Taskmgr.exe"},
+    "obs": {
+        "exe": "obs64.exe",
+        "candidates": [r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"],
+        "proc": "obs64.exe",
+    },
+    "obs64": {
+        "exe": "obs64.exe",
+        "candidates": [r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"],
+        "proc": "obs64.exe",
+    },
+    "resolve": {
+        "exe": "Resolve.exe",
+        "candidates": [r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe"],
+        "proc": "Resolve.exe",
+    },
+    "davinci": {
+        "exe": "Resolve.exe",
+        "candidates": [r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe"],
+        "proc": "Resolve.exe",
+    },
+    "code": {
+        "exe": "code.cmd",
+        "candidates": [
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ],
+        "proc": "Code.exe",
+    },
+    "vscode": {
+        "exe": "code.cmd",
+        "candidates": [
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ],
+        "proc": "Code.exe",
+    },
+    "discord": {
+        "exe": "Discord.exe",
+        "candidates": [r"%LOCALAPPDATA%\Discord\app-*\Discord.exe"],
+        "proc": "Discord.exe",
+    },
+    "steam": {
+        "exe": "steam.exe",
+        "candidates": [
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            r"C:\Program Files\Steam\steam.exe",
+        ],
+        "proc": "steam.exe",
+    },
+    "spotify": {
+        "exe": "Spotify.exe",
+        "candidates": [
+            r"%APPDATA%\Spotify\Spotify.exe",
+            r"%LOCALAPPDATA%\Microsoft\WindowsApps\Spotify.exe",
+        ],
+        "proc": "Spotify.exe",
+    },
 }
+
+SCREENSHOTS_DIR = os.path.join(ROOT_DIR, "screenshots")
 
 MEDIA_VK: Dict[str, int] = {
     "play_pause": 0xB3,
@@ -342,7 +421,158 @@ class LocalToolExecutor:
             return self._set_volume(args)
         if tool == "toggle_mute":
             return self._media({"action": "mute"})
+        if tool == "lock_screen":
+            return self._lock_screen()
+        if tool == "get_clipboard":
+            return self._get_clipboard()
+        if tool == "set_clipboard":
+            return self._set_clipboard(args)
+        if tool == "take_screenshot":
+            return self._take_screenshot()
+        if tool == "list_running_apps":
+            return self._list_running_apps()
         return _receipt(False, tool, self.device_label, "unknown", error=f"Unknown tool '{tool}'")
+
+    @staticmethod
+    def _resolve_app_exe(spec: Dict[str, Any]) -> Optional[str]:
+        exe = spec.get("exe", "")
+        if exe:
+            expanded = os.path.expandvars(exe)
+            if os.path.isabs(expanded):
+                if os.path.isfile(expanded):
+                    return expanded
+            else:
+                found = shutil.which(expanded)
+                if found:
+                    return found
+        for cand in spec.get("candidates") or []:
+            exp = os.path.expandvars(cand)
+            if "*" in exp:
+                matches = sorted(glob.glob(exp), reverse=True)
+                for m in matches:
+                    if os.path.isfile(m):
+                        return m
+            elif os.path.isfile(exp):
+                return exp
+        return None
+
+    def _lock_screen(self) -> Dict[str, Any]:
+        """Lock the Windows workstation via Win32 LockWorkStation."""
+        try:
+            if hasattr(ctypes, "windll"):
+                ok = bool(ctypes.windll.user32.LockWorkStation())
+                return _receipt(
+                    ok,
+                    "lock_screen",
+                    self.device_label,
+                    "lock",
+                    data={"locked": ok},
+                    error=None if ok else "LockWorkStation returned false",
+                )
+            return _receipt(False, "lock_screen", self.device_label, "lock", error="Win32 user32 unavailable")
+        except Exception as exc:
+            return _receipt(False, "lock_screen", self.device_label, "lock", error=f"Lock failed: {type(exc).__name__}")
+
+    def _get_clipboard(self) -> Dict[str, Any]:
+        """Read text-only clipboard contents via PowerShell Get-Clipboard."""
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                shell=False,
+                check=False,
+            )
+            if res.returncode != 0:
+                return _receipt(False, "get_clipboard", self.device_label, "read", error=(res.stderr or "Clipboard read failed").strip())
+            text = res.stdout.rstrip("\r\n")
+            return _receipt(True, "get_clipboard", self.device_label, "read", data={"text": text, "length": len(text)})
+        except Exception as exc:
+            return _receipt(False, "get_clipboard", self.device_label, "read", error=f"Clipboard read failed: {type(exc).__name__}")
+
+    def _set_clipboard(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Write text-only content to the clipboard safely via env var (zero shell interpolation)."""
+        text = args.get("text")
+        if not isinstance(text, str):
+            return _receipt(False, "set_clipboard", self.device_label, "write", error="Field 'text' must be a string")
+        env = dict(os.environ)
+        env["PY_CLIP_TEXT"] = text
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:PY_CLIP_TEXT"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                shell=False,
+                check=False,
+            )
+            if res.returncode != 0:
+                return _receipt(False, "set_clipboard", self.device_label, "write", error=(res.stderr or "Clipboard write failed").strip())
+            return _receipt(True, "set_clipboard", self.device_label, "write", data={"length": len(text), "written": True})
+        except Exception as exc:
+            return _receipt(False, "set_clipboard", self.device_label, "write", error=f"Clipboard write failed: {type(exc).__name__}")
+
+    def _take_screenshot(self) -> Dict[str, Any]:
+        """Capture a timestamped PNG screenshot into screenshots/."""
+        os.makedirs(SCREENSHOTS_DIR, exist_ok=True)
+        fname = datetime.datetime.now().strftime("leo_%Y%m%d_%H%M%S.png")
+        out_path = os.path.join(SCREENSHOTS_DIR, fname)
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+            "$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; "
+            "$bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); "
+            "$g = [System.Drawing.Graphics]::FromImage($bmp); "
+            "$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); "
+            "$bmp.Save($env:PY_SHOT_OUT, [System.Drawing.Imaging.ImageFormat]::Png); "
+            "$g.Dispose(); $bmp.Dispose()"
+        )
+        env = dict(os.environ)
+        env["PY_SHOT_OUT"] = out_path
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+                shell=False,
+                check=False,
+            )
+            if res.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                return _receipt(
+                    True,
+                    "take_screenshot",
+                    self.device_label,
+                    "capture",
+                    data={"path": out_path, "filename": fname, "size_bytes": os.path.getsize(out_path)},
+                )
+            return _receipt(False, "take_screenshot", self.device_label, "capture", error=(res.stderr or "Screenshot failed").strip())
+        except Exception as exc:
+            return _receipt(False, "take_screenshot", self.device_label, "capture", error=f"Screenshot failed: {type(exc).__name__}")
+
+    def _list_running_apps(self) -> Dict[str, Any]:
+        """List visible windowed process names."""
+        ps_script = (
+            "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | "
+            "Select-Object -ExpandProperty ProcessName -Unique | Sort-Object"
+        )
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                shell=False,
+                check=False,
+            )
+            if res.returncode != 0:
+                return _receipt(False, "list_running_apps", self.device_label, "list", error=(res.stderr or "Process listing failed").strip())
+            apps = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+            return _receipt(True, "list_running_apps", self.device_label, "list", data={"apps": apps, "count": len(apps)})
+        except Exception as exc:
+            return _receipt(False, "list_running_apps", self.device_label, "list", error=f"List running apps failed: {type(exc).__name__}")
 
     def _get_system_time(self) -> Dict[str, Any]:
         """Return exact local OS date, time, and Windows timezone (tzutil /g)."""
@@ -585,11 +815,20 @@ class LocalToolExecutor:
         proc_name = spec.get("proc") or os.path.basename(exe)
 
         if action == "launch":
-            if os.path.isabs(exe) and not os.path.isfile(exe):
-                return _receipt(False, "apps", self.device_label, "launch", error=f"Executable missing: {exe}")
+            resolved_exe = self._resolve_app_exe(spec)
+            if not resolved_exe:
+                return _receipt(
+                    False,
+                    "apps",
+                    self.device_label,
+                    "launch",
+                    status="not_installed",
+                    error=f"App '{app_name}' is not installed or not found on PATH/standard locations.",
+                )
             try:
-                proc = subprocess.Popen([exe], shell=False)
-                return _receipt(True, "apps", self.device_label, "launch", data={"app": app_name, "pid": proc.pid})
+                cwd = os.path.dirname(resolved_exe) if os.path.isabs(resolved_exe) else None
+                proc = subprocess.Popen([resolved_exe], cwd=cwd, shell=False)
+                return _receipt(True, "apps", self.device_label, "launch", data={"app": app_name, "exe": resolved_exe, "pid": proc.pid})
             except Exception as exc:
                 return _receipt(False, "apps", self.device_label, "launch", error=f"Launch failed: {type(exc).__name__}")
 
@@ -1081,6 +1320,10 @@ class ToolBelt:
                     parts.append(f"[Receipt {tid}: list_apps@{target} OK — {', '.join(r['data'].get('apps', []))}]")
                 elif tool == "set_volume" and isinstance(r.get("data"), dict):
                     parts.append(f"[Receipt {tid}: set_volume@{target} OK — {r['data'].get('actual_level')}%]")
+                elif tool == "take_screenshot" and isinstance(r.get("data"), dict):
+                    parts.append(f"[Receipt {tid}: screenshot@{target} OK — {r['data'].get('path')}]")
+                elif tool == "list_running_apps" and isinstance(r.get("data"), dict):
+                    parts.append(f"[Receipt {tid}: running_apps@{target} OK — {r['data'].get('count')} apps]")
                 else:
                     parts.append(f"[Receipt {tid}: {tool}@{target} {r.get('action')} OK]")
             else:

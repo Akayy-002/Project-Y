@@ -38,7 +38,7 @@ def _is_blocked_path(url_path: str) -> bool:
     if not parts:
         return False
     first_lower = parts[0].lower()
-    if first_lower in ("memory", "logs", "tools.py", "y_node.py"):
+    if first_lower in ("memory", "logs", "screenshots", "tools.py", "y_node.py"):
         return True
     for part in parts:
         if (
@@ -156,7 +156,8 @@ class HubHandler(BaseHTTPRequestHandler):
                 "tools": [
                     "web_search", "apps", "media", "stats", "files",
                     "get_system_time", "sync_system_time", "open_app", "list_apps",
-                    "set_volume", "toggle_mute",
+                    "set_volume", "toggle_mute", "lock_screen",
+                    "get_clipboard", "set_clipboard", "take_screenshot", "list_running_apps",
                 ],
                 "targets": ["laptop", "pc", "both"],
             })
@@ -185,7 +186,13 @@ class HubHandler(BaseHTTPRequestHandler):
                 "chunk_chars": 170,
                 "stt_model": "small.en",
                 "stt_device": "cpu",
+                "tts_engine": self.voice_engine.active_engine,
+                "voicestudio_url": self.voice_engine.voicestudio_url,
             })
+            return
+
+        if req_path == "/api/tts/voices":
+            self._send_json(200, self.voice_engine.list_voices())
             return
 
         if req_path == "/api/memory/summary":
