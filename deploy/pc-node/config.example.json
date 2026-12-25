@@ -1,0 +1,24 @@
+﻿{
+  "hub_host": "127.0.0.1",
+  "hub_port": 4700,
+  "pc_node": {
+    "host": "192.168.29.200",
+    "port": 4710,
+    "token": "CHANGE-ME"
+  },
+  "brains": {
+    "laptop_local": {
+      "base_url": "http://localhost:11434/v1",
+      "model": "qwen3.5:4b-q4_K_M",
+      "api_key": "ollama",
+      "extra_body": { "reasoning_effort": "none" }
+    },
+    "pc_offload": {
+      "base_url": "http://192.168.29.200:11434/v1",
+      "model": "qwen3.5:4b-q4_K_M",
+      "api_key": "ollama",
+      "extra_body": { "reasoning_effort": "none" }
+    }
+  },
+  "boot_brain": "laptop_local"
+}

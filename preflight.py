@@ -116,8 +116,15 @@ def cleanup_capture_marker(marker: str) -> None:
     with open(fpath, "r", encoding="utf-8") as f:
         lines = f.readlines()
     kept = [ln for ln in lines if marker not in ln]
-    with open(fpath, "w", encoding="utf-8") as f:
-        f.writelines(kept)
+    has_entries = any(ln.lstrip().startswith("- ") for ln in kept)
+    if has_entries:
+        with open(fpath, "w", encoding="utf-8") as f:
+            f.writelines(kept)
+    else:
+        try:
+            os.remove(fpath)
+        except OSError:
+            pass
 
 
 def main() -> int:
