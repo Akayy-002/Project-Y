@@ -37,7 +37,7 @@ def _is_blocked_path(url_path: str) -> bool:
         if (
             part == ".."
             or part.startswith(".")
-            or part.lower() in ("config.json", "personality_profile.json")
+            or part.lower() in ("config.json", "personality_profile.json", "user_profile.md", "memory")
         ):
             return True
     return False
@@ -140,6 +140,10 @@ class HubHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if req_path == "/api/memory/summary":
+            self._send_json(200, {"indexed_entries": len(self.brain_shelf.memory._index)})
+            return
+
         if req_path.startswith("/voice_cache/"):
             fname = os.path.basename(req_path)
             target = os.path.abspath(os.path.join(CACHE_DIR, fname))
@@ -217,6 +221,14 @@ class HubHandler(BaseHTTPRequestHandler):
         if req_path == "/api/tts/chunk":
             text = payload.get("text", "")
             res = self.voice_engine.synthesize_chunk(text)
+            self._send_json(200, res)
+            return
+
+        if req_path == "/api/memory/reflect":
+            msgs = payload.get("messages")
+            if not isinstance(msgs, list):
+                msgs = self.brain_shelf.history
+            res = self.brain_shelf.memory.reflect_session(msgs)
             self._send_json(200, res)
             return
 

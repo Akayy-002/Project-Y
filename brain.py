@@ -1,5 +1,6 @@
 """Brain Shelf client for Project Y (v1) using Python stdlib urllib."""
 
+import datetime
 import json
 import os
 import time
@@ -7,6 +8,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from memory import MemoryEngine
 from personality import PROFILE_PATH, load_profile
 
 
@@ -27,6 +29,7 @@ class BrainShelf:
         self.history_max_turns: int = int(self.config.get("history_max_turns", 6))
         self.history: List[Dict[str, str]] = []
         self.system_prompt: str = ""
+        self.memory = MemoryEngine()
         self.reload_persona()
 
     def reload_persona(self) -> None:
@@ -113,13 +116,37 @@ class BrainShelf:
         return (content or "").strip()
 
     def chat(self, message: str, brain_name: Optional[str] = None) -> Dict[str, Any]:
-        """Send a user message, retry once if content is empty, and update short history."""
+        """Send a user message, handle instant memory capture, retry once if empty."""
+        capture = self.memory.try_capture(message)
+        if capture:
+            reply = f"[EXPR:happy] Got it—saved to your memory: {capture['note']}"
+            self.history.append({"role": "user", "content": message})
+            self.history.append({"role": "assistant", "content": reply})
+            max_msgs = self.history_max_turns * 2
+            if len(self.history) > max_msgs:
+                self.history = self.history[-max_msgs:]
+            return {
+                "reply": reply,
+                "brain": brain_name or self.active_brain,
+                "model": "memory",
+                "latency_s": 0.0,
+                "retried": False,
+                "captured": capture,
+            }
+
         name, cfg = self._get_brain_cfg(brain_name)
         messages: List[Dict[str, str]] = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
         messages.extend(self.history)
-        messages.append({"role": "user", "content": message})
+
+        mem_ctx = self.memory.retrieve_context(message)
+        if mem_ctx:
+            today = datetime.date.today().isoformat()
+            user_content = f"[Date: {today}]\n[Memory]\n{mem_ctx}\n\n[User]\n{message}"
+        else:
+            user_content = message
+        messages.append({"role": "user", "content": user_content})
         base_max_tokens = int(cfg.get("max_tokens", 512))
 
         t0 = time.perf_counter()
