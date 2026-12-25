@@ -1,0 +1,13 @@
+{
+  "name": "Companion Pack",
+  "expressions": {
+    "idle": "idle.svg",
+    "listening": "listening.svg",
+    "thinking": "thinking.svg",
+    "working": "working.svg",
+    "speaking": "speaking.svg",
+    "smug": "smug.svg",
+    "happy": "happy.svg",
+    "surprised": "surprised.svg"
+  }
+}
