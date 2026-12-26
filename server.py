@@ -188,6 +188,9 @@ class HubHandler(BaseHTTPRequestHandler):
                 "stt_device": "cpu",
                 "tts_engine": self.voice_engine.active_engine,
                 "voicestudio_url": self.voice_engine.voicestudio_url,
+                "voicestudio_voice": self.voice_engine.voicestudio_voice,
+                "voicestudio_timeout_s": self.voice_engine.voicestudio_timeout_s,
+                "last_fallback_reason": self.voice_engine.last_fallback_reason,
             })
             return
 
@@ -238,6 +241,74 @@ class HubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _handle_save_voice_config(self, payload: Dict[str, Any]) -> None:
+        client_ip = self.client_address[0] if self.client_address else ""
+        if client_ip not in ("127.0.0.1", "::1"):
+            self._send_json(403, {"ok": False, "error": "Forbidden: loopback only"})
+            return
+
+        with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+
+        if "tts_engine" in payload:
+            eng = str(payload["tts_engine"]).strip().lower()
+            if eng not in ("sapi_cpu", "voicestudio"):
+                self._send_json(400, {"ok": False, "error": "tts_engine must be 'sapi_cpu' or 'voicestudio'"})
+                return
+            cfg["tts_engine"] = eng
+
+        if "voicestudio_url" in payload:
+            url = str(payload["voicestudio_url"]).strip().rstrip("/")
+            if url and not (url.startswith("http://") or url.startswith("https://")):
+                self._send_json(400, {"ok": False, "error": "voicestudio_url must start with http:// or https://"})
+                return
+            cfg["voicestudio_url"] = url or "http://127.0.0.1:3900"
+
+        if "voicestudio_voice" in payload:
+            voice_id = str(payload["voicestudio_voice"]).strip()
+            cfg["voicestudio_voice"] = voice_id or "default"
+
+        if "voicestudio_timeout_s" in payload:
+            try:
+                timeout_s = float(payload["voicestudio_timeout_s"])
+            except (TypeError, ValueError):
+                self._send_json(400, {"ok": False, "error": "voicestudio_timeout_s must be a number"})
+                return
+            cfg["voicestudio_timeout_s"] = max(1.0, min(180.0, timeout_s))
+
+        # Write UTF-8 without BOM, preserving all other keys (including pc_node.token)
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+
+        self.brain_shelf.config = cfg
+        self.voice_engine.reload_config(cfg)
+        self._send_json(200, {
+            "ok": True,
+            "tts_engine": self.voice_engine.active_engine,
+            "voicestudio_url": self.voice_engine.voicestudio_url,
+            "voicestudio_voice": self.voice_engine.voicestudio_voice,
+            "voicestudio_timeout_s": self.voice_engine.voicestudio_timeout_s,
+            "last_fallback_reason": self.voice_engine.last_fallback_reason,
+        })
+
+    def do_PATCH(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/voice/config":
+            self._send_json(404, {"error": "Not Found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json(400, {"error": "Invalid JSON"})
+            return
+        self._handle_save_voice_config(payload)
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         req_path = parsed.path
@@ -273,6 +344,10 @@ class HubHandler(BaseHTTPRequestHandler):
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             self._send_json(400, {"error": "Invalid JSON"})
+            return
+
+        if req_path == "/api/voice/config":
+            self._handle_save_voice_config(payload)
             return
 
         if req_path == "/api/tts":

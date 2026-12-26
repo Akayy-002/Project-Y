@@ -302,6 +302,33 @@ select:focus {
   border-color: var(--accent);
 }
 
+.text-input {
+  background: rgba(8, 12, 19, 0.9);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 0.8rem;
+  width: 100%;
+  transition: border-color var(--transition);
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-row select {
+  flex: 1;
+  min-width: 0;
+}
+
 .drawer-actions {
   display: flex;
   flex-wrap: wrap;

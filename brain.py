@@ -40,7 +40,7 @@ class BrainShelf:
         self.system_prompt = (profile or {}).get("system_prompt", "").strip()
 
     def _load_config(self) -> Dict[str, Any]:
-        with open(self.config_path, "r", encoding="utf-8") as f:
+        with open(self.config_path, "r", encoding="utf-8-sig") as f:
             return json.load(f)
 
     def _get_brain_cfg(self, brain_name: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:

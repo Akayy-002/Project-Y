@@ -98,6 +98,46 @@
       </div>
 
       <div class="settings-section">
+        <div class="section-label">Voice &amp; TTS</div>
+        <div class="audio-device-group">
+          <div class="settings-grid">
+            <label class="setting-field">
+              <span>TTS Engine</span>
+              <select id="tts-engine-select" aria-label="TTS Engine">
+                <option value="sapi_cpu">sapi_cpu (Windows CPU)</option>
+                <option value="voicestudio">voicestudio (Local / LAN)</option>
+              </select>
+            </label>
+            <label class="setting-field">
+              <span>Timeout (s)</span>
+              <input id="vs-timeout-input" class="text-input" type="number" min="1" max="180" step="1" value="30" aria-label="VoiceStudio Timeout Seconds" />
+            </label>
+          </div>
+          <label class="setting-field">
+            <span>VoiceStudio URL</span>
+            <input id="vs-url-input" class="text-input" type="text" value="http://127.0.0.1:3900" placeholder="http://127.0.0.1:3900" aria-label="VoiceStudio URL" />
+          </label>
+          <label class="setting-field">
+            <span>Voice Profile</span>
+            <div class="inline-row">
+              <select id="vs-voice-select" aria-label="VoiceStudio Profile">
+                <option value="">(Loading voices...)</option>
+              </select>
+              <button id="vs-refresh-btn" class="mini-btn" type="button">Refresh</button>
+            </div>
+          </label>
+          <label class="setting-field">
+            <span>Voice ID (manual fallback)</span>
+            <input id="vs-voice-input" class="text-input" type="text" placeholder="e.g. d21fc5c1" aria-label="Manual VoiceStudio Voice ID" />
+          </label>
+          <div class="inline-row">
+            <button id="vs-save-btn" class="top-btn cyan" type="button">Save Voice Settings</button>
+            <span id="vs-status" class="muted"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
         <div class="section-label">Live Persona Sliders</div>
         <div id="sliders-grid" class="sliders-grid"></div>
       </div>

@@ -66,6 +66,14 @@
     outputDeviceSelect: document.getElementById("output-device-select"),
     micMeterFill: document.getElementById("mic-meter-fill"),
     pttMeterFill: document.getElementById("ptt-meter-fill"),
+    ttsEngineSelect: document.getElementById("tts-engine-select"),
+    vsUrlInput: document.getElementById("vs-url-input"),
+    vsTimeoutInput: document.getElementById("vs-timeout-input"),
+    vsVoiceSelect: document.getElementById("vs-voice-select"),
+    vsVoiceInput: document.getElementById("vs-voice-input"),
+    vsRefreshBtn: document.getElementById("vs-refresh-btn"),
+    vsSaveBtn: document.getElementById("vs-save-btn"),
+    vsStatus: document.getElementById("vs-status"),
     powerOffBtn: document.getElementById("power-off-btn"),
     shutdownModal: document.getElementById("shutdown-modal"),
     shutdownPcToggle: document.getElementById("shutdown-pc-toggle"),
@@ -928,7 +936,119 @@
     else startRecording();
   });
 
-  fetch("/api/voice/config").then((r) => r.json()).then((c) => { voiceCfg = c; }).catch(() => {});
+  async function refreshVoiceProfiles(selectedId) {
+    if (!els.vsVoiceSelect) return;
+    try {
+      const resp = await fetch("/api/tts/voices");
+      const data = await resp.json();
+      const voices = Array.isArray(data.voices) ? data.voices : [];
+      els.vsVoiceSelect.innerHTML = "";
+
+      if (!data.ok || voices.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = selectedId || "";
+        opt.textContent = selectedId ? `${selectedId} (offline — manual)` : "VoiceStudio offline (use manual ID)";
+        els.vsVoiceSelect.appendChild(opt);
+        if (els.vsStatus && !data.ok) {
+          els.vsStatus.textContent = data.error || "VoiceStudio offline";
+        }
+        return;
+      }
+
+      // Show custom profiles first (e.g. Lia (d21fc5c1)), then OpenAI aliases
+      const sorted = [...voices].sort((a, b) => {
+        const pa = a.type === "profile" ? 0 : 1;
+        const pb = b.type === "profile" ? 0 : 1;
+        return pa - pb;
+      });
+      for (const v of sorted) {
+        const vid = v.voice_id || v.id || "";
+        if (!vid) continue;
+        const opt = document.createElement("option");
+        opt.value = vid;
+        opt.textContent = v.name ? `${v.name} (${vid})` : vid;
+        els.vsVoiceSelect.appendChild(opt);
+      }
+      if (selectedId) {
+        const exists = Array.from(els.vsVoiceSelect.options).some((o) => o.value === selectedId);
+        if (!exists) {
+          const custom = document.createElement("option");
+          custom.value = selectedId;
+          custom.textContent = `${selectedId} (custom)`;
+          els.vsVoiceSelect.prepend(custom);
+        }
+        els.vsVoiceSelect.value = selectedId;
+      }
+      if (els.vsStatus && data.voices.length > 0) {
+        els.vsStatus.textContent = `${voices.length} voices loaded`;
+      }
+    } catch (_err) {
+      if (els.vsStatus) els.vsStatus.textContent = "Failed to load voices";
+    }
+  }
+
+  async function loadVoiceConfig() {
+    try {
+      const resp = await fetch("/api/voice/config");
+      const c = await resp.json();
+      voiceCfg = c;
+      if (els.ttsEngineSelect && c.tts_engine) els.ttsEngineSelect.value = c.tts_engine;
+      if (els.vsUrlInput && c.voicestudio_url) els.vsUrlInput.value = c.voicestudio_url;
+      if (els.vsTimeoutInput && c.voicestudio_timeout_s) els.vsTimeoutInput.value = String(c.voicestudio_timeout_s);
+      if (els.vsVoiceInput) els.vsVoiceInput.value = c.voicestudio_voice || "";
+      if (els.vsStatus && c.last_fallback_reason) {
+        els.vsStatus.textContent = `Fallback active: ${c.last_fallback_reason}`;
+      }
+      await refreshVoiceProfiles(c.voicestudio_voice || "");
+    } catch (_err) {}
+  }
+
+  if (els.vsVoiceSelect) {
+    els.vsVoiceSelect.addEventListener("change", (e) => {
+      if (els.vsVoiceInput && e.target.value) {
+        els.vsVoiceInput.value = e.target.value;
+      }
+    });
+  }
+  if (els.vsRefreshBtn) {
+    els.vsRefreshBtn.addEventListener("click", () => {
+      const cur = (els.vsVoiceInput && els.vsVoiceInput.value.trim()) || (els.vsVoiceSelect && els.vsVoiceSelect.value) || "";
+      refreshVoiceProfiles(cur);
+    });
+  }
+  if (els.vsSaveBtn) {
+    els.vsSaveBtn.addEventListener("click", async () => {
+      const voiceId = (els.vsVoiceInput && els.vsVoiceInput.value.trim()) || (els.vsVoiceSelect && els.vsVoiceSelect.value) || "default";
+      const payload = {
+        tts_engine: els.ttsEngineSelect ? els.ttsEngineSelect.value : "sapi_cpu",
+        voicestudio_url: els.vsUrlInput ? els.vsUrlInput.value.trim() : "http://127.0.0.1:3900",
+        voicestudio_voice: voiceId,
+        voicestudio_timeout_s: els.vsTimeoutInput ? Number(els.vsTimeoutInput.value) || 30 : 30,
+      };
+      try {
+        const resp = await fetch("/api/voice/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (els.vsStatus) els.vsStatus.textContent = data.error || `Save failed (HTTP ${resp.status})`;
+          return;
+        }
+        voiceCfg = { ...voiceCfg, ...data };
+        if (els.vsStatus) {
+          els.vsStatus.textContent = data.last_fallback_reason
+            ? `Saved (fallback: ${data.last_fallback_reason})`
+            : `Saved · ${data.tts_engine} (${data.voicestudio_voice})`;
+        }
+      } catch (_err) {
+        if (els.vsStatus) els.vsStatus.textContent = "Save failed — server unreachable";
+      }
+    });
+  }
+
+  loadVoiceConfig();
 
   // Expose deterministic hooks for verification and Stage 4+ wiring
   window.ProjectY = {

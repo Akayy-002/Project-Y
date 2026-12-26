@@ -55,44 +55,54 @@ class VoiceEngine:
     """Local TTS client: defaults to sapi_cpu, optional VoiceStudio OpenAI-compatible speech API."""
 
     def __init__(self, config: Optional[Dict[str, Any]] = None) -> None:
-        self.config = config or {}
-        tts_cfg = self.config.get("tts", {}) if isinstance(self.config.get("tts"), dict) else {}
-
-        self.active_engine: str = str(
-            self.config.get("tts_engine")
-            or tts_cfg.get("engine")
-            or "sapi_cpu"
-        ).strip().lower()
-
-        self.voicestudio_url: str = str(
-            self.config.get("voicestudio_url")
-            or tts_cfg.get("voicestudio_url")
-            or tts_cfg.get("base_url")
-            or DEFAULT_VOICESTUDIO_URL
-        ).rstrip("/")
-        self.voicestudio_voice: str = str(
-            self.config.get("voicestudio_voice")
-            or tts_cfg.get("voicestudio_voice")
-            or DEFAULT_VOICESTUDIO_VOICE
-        ).strip()
-        self._voicestudio_api_key: str = str(
-            self.config.get("voicestudio_api_key")
-            or tts_cfg.get("voicestudio_api_key")
-            or ""
-        ).strip()
-        self.voicestudio_timeout_s: float = float(
-            self.config.get("voicestudio_timeout_s")
-            or tts_cfg.get("voicestudio_timeout_s")
-            or 4.0
-        )
-
-        # Keep base_url alias for compatibility
-        self.base_url: str = self.voicestudio_url
         self.cache_dir: str = CACHE_DIR
         os.makedirs(self.cache_dir, exist_ok=True)
         self._last_activity: float = time.time()
         self._warmup_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        self.last_fallback_reason: str = ""
+        self._last_logged_fallback: str = ""
+        self.reload_config(config or {})
+
+    def reload_config(self, config: Dict[str, Any]) -> None:
+        """Apply updated config.json settings live without restarting server.py."""
+        self.config = config or {}
+        tts_cfg = self.config.get("tts", {}) if isinstance(self.config.get("tts"), dict) else {}
+
+        self.active_engine = str(
+            self.config.get("tts_engine")
+            or tts_cfg.get("engine")
+            or "sapi_cpu"
+        ).strip().lower()
+
+        self.voicestudio_url = str(
+            self.config.get("voicestudio_url")
+            or tts_cfg.get("voicestudio_url")
+            or tts_cfg.get("base_url")
+            or DEFAULT_VOICESTUDIO_URL
+        ).strip().rstrip("/")
+
+        top_voice = str(self.config.get("voicestudio_voice") or "").strip()
+        nested_voice = str(tts_cfg.get("voicestudio_voice") or "").strip()
+        self.voicestudio_voice = top_voice or nested_voice or DEFAULT_VOICESTUDIO_VOICE
+
+        self._voicestudio_api_key = str(
+            self.config.get("voicestudio_api_key")
+            or tts_cfg.get("voicestudio_api_key")
+            or ""
+        ).strip()
+
+        raw_timeout = (
+            self.config.get("voicestudio_timeout_s")
+            if self.config.get("voicestudio_timeout_s") is not None
+            else tts_cfg.get("voicestudio_timeout_s")
+        )
+        try:
+            self.voicestudio_timeout_s = max(1.0, float(raw_timeout)) if raw_timeout is not None else 30.0
+        except (TypeError, ValueError):
+            self.voicestudio_timeout_s = 30.0
+
+        self.base_url = self.voicestudio_url
 
     def start_warmup_loop(self, interval_s: int = 600) -> None:
         """Start 10-minute idle warm-up ping daemon thread."""
@@ -174,14 +184,22 @@ class VoiceEngine:
         raw = f"{engine}|{self.voicestudio_voice}|{text}" if engine == "voicestudio" else text
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
+    def _record_fallback(self, reason: str) -> None:
+        self.last_fallback_reason = reason
+        if reason and reason != self._last_logged_fallback:
+            self._last_logged_fallback = reason
+            print(f"[TTS] VoiceStudio fallback to sapi_cpu: {reason}", flush=True)
+
     def _synth_voicestudio(self, text: str, out_path: str) -> bool:
-        """Synthesize via OpenAI-compatible POST /v1/audio/speech with short timeout."""
+        """Synthesize via OpenAI-compatible POST /v1/audio/speech with clear fallback logging."""
         if not self.voicestudio_url:
+            self._record_fallback("voicestudio_url is empty")
             return False
         url = self.voicestudio_url + "/v1/audio/speech"
+        voice_id = self.voicestudio_voice or DEFAULT_VOICESTUDIO_VOICE
         payload = json.dumps({
             "model": "tts-1",
-            "voice": self.voicestudio_voice or DEFAULT_VOICESTUDIO_VOICE,
+            "voice": voice_id,
             "input": text,
             "response_format": "wav",
         }).encode("utf-8")
@@ -190,13 +208,25 @@ class VoiceEngine:
         try:
             with urllib.request.urlopen(req, timeout=self.voicestudio_timeout_s) as resp:
                 data = resp.read()
+                ctype = resp.headers.get("Content-Type", "")
             if data[:4] == b"RIFF" and len(data) > 44:
                 with open(out_path, "wb") as f:
                     f.write(data)
+                self.last_fallback_reason = ""
+                self._last_logged_fallback = ""
                 return True
-        except Exception:
+            self._record_fallback(f"invalid WAV response (bytes={len(data)}, content-type={ctype!r}, voice={voice_id})")
             return False
-        return False
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read().decode("utf-8", "ignore").strip()[:160]
+            except Exception:
+                err_body = ""
+            self._record_fallback(f"HTTP {exc.code} (voice={voice_id}) {err_body}".strip())
+            return False
+        except Exception as exc:
+            self._record_fallback(f"{type(exc).__name__}: {exc} (url={url}, voice={voice_id})")
+            return False
 
     def _synth_windows_sapi(self, text: str, out_path: str) -> bool:
         """CPU-only Windows System.Speech WAV synthesis (0 MB VRAM)."""
@@ -231,6 +261,7 @@ class VoiceEngine:
             return {"error": "Empty text", "engine": "none"}
 
         # Optional VoiceStudio path (only attempted when explicitly switched on)
+        fallback_reason = ""
         if self.active_engine == "voicestudio":
             vs_key = self._cache_key(clean, engine="voicestudio")
             vs_file = f"{vs_key}.wav"
@@ -239,26 +270,32 @@ class VoiceEngine:
                 return {"url": f"/voice_cache/{vs_file}", "path": vs_path, "cached": True, "engine": "cache"}
             if self._synth_voicestudio(clean, vs_path):
                 return {"url": f"/voice_cache/{vs_file}", "path": vs_path, "cached": False, "engine": "voicestudio"}
-            # Fall back silently to sapi_cpu if VoiceStudio is offline or timed out
+            fallback_reason = self.last_fallback_reason
 
         key = self._cache_key(clean, engine="sapi_cpu")
         filename = f"{key}.wav"
         out_path = os.path.join(self.cache_dir, filename)
 
         if os.path.isfile(out_path) and os.path.getsize(out_path) > 44:
-            return {
+            res: Dict[str, Any] = {
                 "url": f"/voice_cache/{filename}",
                 "path": out_path,
                 "cached": True,
                 "engine": "cache",
             }
+            if fallback_reason:
+                res["fallback_reason"] = fallback_reason
+            return res
 
         if self._synth_windows_sapi(clean, out_path):
-            return {
+            res = {
                 "url": f"/voice_cache/{filename}",
                 "path": out_path,
                 "cached": False,
                 "engine": "sapi_cpu",
             }
+            if fallback_reason:
+                res["fallback_reason"] = fallback_reason
+            return res
 
         return {"url": None, "cached": False, "engine": "web_speech"}

@@ -137,7 +137,7 @@ def main() -> int:
         counts[level] += 1
         print(f"[{level}] {name}: {detail}", flush=True)
 
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
         cfg = json.load(f)
 
     srv = ensure_server()
@@ -196,7 +196,7 @@ def main() -> int:
                 if not is_vendor:
                     for m in URL_RE.finditer(txt):
                         u = m.group(0)
-                        if "w3.org/2000/svg" in u:
+                        if "w3.org/2000/svg" in u or u.startswith(("http://127.0.0.1", "http://localhost")):
                             continue
                         cdn_hits.append(f"{rel} ({u[:50]})")
         if not cdn_hits and versions_ok and vendor_files:
