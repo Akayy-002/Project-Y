@@ -198,6 +198,10 @@ class HubHandler(BaseHTTPRequestHandler):
             self._send_json(200, self.voice_engine.list_voices())
             return
 
+        if req_path == "/api/brain/models":
+            self._send_json(200, self.brain_shelf.list_models())
+            return
+
         if req_path == "/api/memory/summary":
             self._send_json(200, {"indexed_entries": len(self.brain_shelf.memory._index)})
             return
@@ -291,9 +295,71 @@ class HubHandler(BaseHTTPRequestHandler):
             "last_fallback_reason": self.voice_engine.last_fallback_reason,
         })
 
+    def _handle_save_brain_config(self, payload: Dict[str, Any]) -> None:
+        client_ip = self.client_address[0] if self.client_address else ""
+        if client_ip not in ("127.0.0.1", "::1"):
+            self._send_json(403, {"ok": False, "error": "Forbidden: loopback only"})
+            return
+
+        with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+
+        brains = cfg.get("brains") or {}
+        target_brain = str(
+            payload.get("boot_brain")
+            or cfg.get("boot_brain")
+            or cfg.get("active_brain")
+            or self.brain_shelf.active_brain
+        ).strip()
+        if target_brain not in brains:
+            self._send_json(400, {"ok": False, "error": f"Unknown brain '{target_brain}'"})
+            return
+
+        prev_brain = self.brain_shelf.active_brain
+        prev_cfg = dict(brains.get(prev_brain, {}))
+        prev_model = str(prev_cfg.get("model", ""))
+
+        if "boot_brain" in payload:
+            cfg["boot_brain"] = target_brain
+
+        if "model" in payload:
+            new_model = str(payload["model"]).strip()
+            if not new_model:
+                self._send_json(400, {"ok": False, "error": "Field 'model' cannot be empty"})
+                return
+            brains[target_brain]["model"] = new_model
+
+        if "reasoning_effort" in payload:
+            re_val = str(payload["reasoning_effort"]).strip()
+            extra = brains[target_brain].get("extra_body")
+            if not isinstance(extra, dict):
+                extra = {}
+            extra["reasoning_effort"] = re_val
+            brains[target_brain]["extra_body"] = extra
+
+        cfg["brains"] = brains
+
+        # Write UTF-8 without BOM, preserving all other keys (including pc_node.token)
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+
+        new_model = str(brains[target_brain].get("model", ""))
+        unloaded_model = None
+        if prev_brain == "laptop_local" and prev_model and (prev_model != new_model or target_brain != prev_brain):
+            if self.brain_shelf.unload_model(prev_model, prev_cfg):
+                unloaded_model = prev_model
+
+        self.brain_shelf.reload_config(cfg)
+        self._send_json(200, {
+            "ok": True,
+            "active_brain": self.brain_shelf.active_brain,
+            "model": new_model,
+            "unloaded": unloaded_model,
+        })
+
     def do_PATCH(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path != "/api/voice/config":
+        if parsed.path not in ("/api/voice/config", "/api/brain/config"):
             self._send_json(404, {"error": "Not Found"})
             return
         try:
@@ -307,7 +373,10 @@ class HubHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_json(400, {"error": "Invalid JSON"})
             return
-        self._handle_save_voice_config(payload)
+        if parsed.path == "/api/brain/config":
+            self._handle_save_brain_config(payload)
+        else:
+            self._handle_save_voice_config(payload)
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
@@ -348,6 +417,10 @@ class HubHandler(BaseHTTPRequestHandler):
 
         if req_path == "/api/voice/config":
             self._handle_save_voice_config(payload)
+            return
+
+        if req_path == "/api/brain/config":
+            self._handle_save_brain_config(payload)
             return
 
         if req_path == "/api/tts":

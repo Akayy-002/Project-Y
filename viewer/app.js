@@ -74,6 +74,10 @@
     vsRefreshBtn: document.getElementById("vs-refresh-btn"),
     vsSaveBtn: document.getElementById("vs-save-btn"),
     vsStatus: document.getElementById("vs-status"),
+    brainModelSelect: document.getElementById("brain-model-select"),
+    brainRefreshBtn: document.getElementById("brain-refresh-btn"),
+    brainSaveBtn: document.getElementById("brain-save-btn"),
+    brainStatus: document.getElementById("brain-status"),
     powerOffBtn: document.getElementById("power-off-btn"),
     shutdownModal: document.getElementById("shutdown-modal"),
     shutdownPcToggle: document.getElementById("shutdown-pc-toggle"),
@@ -1048,6 +1052,79 @@
     });
   }
 
+  async function refreshBrainModels() {
+    if (!els.brainModelSelect) return;
+    try {
+      const resp = await fetch("/api/brain/models");
+      const data = await resp.json();
+      const models = Array.isArray(data.models) ? data.models : [];
+      const current = data.current_model || "";
+      els.brainModelSelect.innerHTML = "";
+
+      if (models.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = current;
+        opt.textContent = current || "No models found";
+        els.brainModelSelect.appendChild(opt);
+      } else {
+        for (const m of models) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.textContent = m;
+          els.brainModelSelect.appendChild(opt);
+        }
+        if (current && !models.includes(current)) {
+          const custom = document.createElement("option");
+          custom.value = current;
+          custom.textContent = `${current} (configured)`;
+          els.brainModelSelect.prepend(custom);
+        }
+        if (current) els.brainModelSelect.value = current;
+      }
+      if (els.brainStatus) {
+        els.brainStatus.textContent = data.ok
+          ? `${models.length} model${models.length === 1 ? "" : "s"} · ${data.active_brain}`
+          : (data.error || "Failed to list models");
+      }
+    } catch (_err) {
+      if (els.brainStatus) els.brainStatus.textContent = "Failed to load models";
+    }
+  }
+
+  if (els.brainRefreshBtn) {
+    els.brainRefreshBtn.addEventListener("click", refreshBrainModels);
+  }
+  if (els.brainSaveBtn) {
+    els.brainSaveBtn.addEventListener("click", async () => {
+      const model = els.brainModelSelect ? els.brainModelSelect.value : "";
+      if (!model) return;
+      els.brainSaveBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/brain/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (els.brainStatus) els.brainStatus.textContent = data.error || `Save failed (HTTP ${resp.status})`;
+          return;
+        }
+        if (els.brainStatus) {
+          els.brainStatus.textContent = data.unloaded
+            ? `Saved · ${data.model} (unloaded ${data.unloaded})`
+            : `Saved · ${data.model}`;
+        }
+        refreshHealth();
+      } catch (_err) {
+        if (els.brainStatus) els.brainStatus.textContent = "Save failed — server unreachable";
+      } finally {
+        els.brainSaveBtn.disabled = false;
+      }
+    });
+  }
+
+  refreshBrainModels();
   loadVoiceConfig();
 
   // Expose deterministic hooks for verification and Stage 4+ wiring

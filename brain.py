@@ -22,17 +22,114 @@ class BrainShelf:
     def __init__(self, config_path: str = DEFAULT_CONFIG_PATH) -> None:
         self.config_path = config_path
         self.config = self._load_config()
-        self.active_brain: str = (
-            self.config.get("boot_brain")
-            or self.config.get("active_brain")
-            or "laptop_local"
-        )
-        self.history_max_turns: int = int(self.config.get("history_max_turns", 6))
+        self.active_brain: str = ""
+        self.history_max_turns: int = 6
         self.history: List[Dict[str, str]] = []
         self.system_prompt: str = ""
         self.memory = MemoryEngine()
         self.tools = ToolBelt(self.config)
+        self.reload_config(self.config)
         self.reload_persona()
+
+    def reload_config(self, cfg: Dict[str, Any]) -> None:
+        """Apply updated config.json settings live without restarting server.py."""
+        self.config = cfg
+        self.active_brain = (
+            self.config.get("boot_brain")
+            or self.config.get("active_brain")
+            or "laptop_local"
+        )
+        self.history_max_turns = int(self.config.get("history_max_turns", 6))
+
+    def unload_model(self, model_name: str, cfg: Dict[str, Any], timeout_s: float = 4.0) -> bool:
+        """Send keep_alive=0 to Ollama to free VRAM for the previous model immediately."""
+        if not model_name or not self._is_ollama_backend(cfg):
+            return False
+        url = self._ollama_root(cfg["base_url"]) + "/api/generate"
+        payload = json.dumps({
+            "model": model_name,
+            "prompt": "",
+            "stream": False,
+            "keep_alive": 0,
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, method="POST")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                return 200 <= resp.status < 300
+        except Exception:
+            return False
+
+    def list_models(self, brain_name: Optional[str] = None, timeout_s: float = 4.0) -> Dict[str, Any]:
+        """Query the active brain's Ollama /api/tags (or /v1/models fallback) for installed models."""
+        brains = list((self.config.get("brains") or {}).keys())
+        try:
+            name, cfg = self._get_brain_cfg(brain_name)
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "active_brain": brain_name or self.active_brain,
+                "current_model": "",
+                "brains": brains,
+                "models": [],
+                "error": str(exc),
+            }
+
+        current_model = str(cfg.get("model", ""))
+        if self._is_ollama_backend(cfg):
+            url = self._ollama_root(cfg["base_url"]) + "/api/tags"
+            req = urllib.request.Request(url, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                models = [
+                    str(m.get("name"))
+                    for m in (data.get("models") or [])
+                    if isinstance(m, dict) and m.get("name")
+                ]
+                return {
+                    "ok": True,
+                    "active_brain": name,
+                    "current_model": current_model,
+                    "brains": brains,
+                    "models": models,
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "active_brain": name,
+                    "current_model": current_model,
+                    "brains": brains,
+                    "models": [current_model] if current_model else [],
+                    "error": f"Ollama unreachable ({type(exc).__name__})",
+                }
+
+        # Non-Ollama OpenAI-compatible fallback
+        url = cfg["base_url"].rstrip("/") + "/models"
+        req = urllib.request.Request(url, method="GET")
+        api_key = cfg.get("api_key")
+        if api_key:
+            req.add_header("Authorization", f"Bearer {api_key}")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            models = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+            return {
+                "ok": True,
+                "active_brain": name,
+                "current_model": current_model,
+                "brains": brains,
+                "models": models,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "active_brain": name,
+                "current_model": current_model,
+                "brains": brains,
+                "models": [current_model] if current_model else [],
+                "error": f"Backend unreachable ({type(exc).__name__})",
+            }
 
     def reload_persona(self) -> None:
         """Load compiled system prompt from personality_profile.json if present."""

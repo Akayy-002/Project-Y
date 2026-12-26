@@ -98,6 +98,25 @@
       </div>
 
       <div class="settings-section">
+        <div class="section-label">Brain &amp; Model</div>
+        <div class="audio-device-group">
+          <label class="setting-field">
+            <span>Active Model</span>
+            <div class="inline-row">
+              <select id="brain-model-select" aria-label="Active Ollama Model">
+                <option value="">(Loading models...)</option>
+              </select>
+              <button id="brain-refresh-btn" class="mini-btn" type="button">Refresh</button>
+            </div>
+          </label>
+          <div class="inline-row">
+            <button id="brain-save-btn" class="top-btn cyan" type="button">Save Model</button>
+            <span id="brain-status" class="muted"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
         <div class="section-label">Voice &amp; TTS</div>
         <div class="audio-device-group">
           <div class="settings-grid">
